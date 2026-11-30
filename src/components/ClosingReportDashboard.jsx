@@ -406,9 +406,60 @@ export const ClosingReportDashboard = ({
     return b.offerId === 'staff_game' || offer.includes('staff');
   };
 
-  // Sessions Count: Count all real sessions (exclude complimentary & staff games)
+  // Helper to normalize time slots for accurate comparison (handles "11:00", "11:00 AM", "2:30 pm", "14:30 - 15:30", etc.)
+  const normalizeSlot = (slot) => {
+    if (!slot) return '';
+    let s = String(slot).trim().toLowerCase();
+    s = s.replace(/\s*\([^)]*\)/g, '').trim();
+    if (s.includes('-')) {
+      s = s.split('-')[0].trim();
+    }
+    const match12 = s.match(/^(\d{1,2}):(\d{2})\s*(am|pm)$/);
+    if (match12) {
+      let [_, h, m, p] = match12;
+      let hour = parseInt(h, 10);
+      if (p === 'pm' && hour < 12) hour += 12;
+      if (p === 'am' && hour === 12) hour = 0;
+      return `${String(hour).padStart(2, '0')}:${m}`;
+    }
+    const match24 = s.match(/^(\d{1,2}):(\d{2})$/);
+    if (match24) {
+      let [_, h, m] = match24;
+      return `${String(parseInt(h, 10)).padStart(2, '0')}:${m}`;
+    }
+    return s;
+  };
+
+  // Sessions Count: Count real customer sessions + staff games when time slot is different from customer time slots
   const laserSessions = useMemo(() => {
-    return laserBookings.filter(b => !isPureComplimentary(b) && !isStaffGame(b)).length;
+    const customerBookings = laserBookings.filter(b => !isStaffGame(b));
+    const paidCustomerSessions = customerBookings.filter(b => !isPureComplimentary(b)).length;
+
+    // Collect all customer game time slots for Laser Shooter
+    const customerSlots = new Set(
+      customerBookings
+        .map(b => normalizeSlot(b.timeSlot))
+        .filter(Boolean)
+    );
+
+    // Staff games: count as separate session ONLY when customer game time slot and staff game time slot is different
+    const staffBookings = laserBookings.filter(isStaffGame);
+    const separateStaffSlots = new Set();
+    let unslottedStaffCount = 0;
+
+    staffBookings.forEach(sb => {
+      const slot = normalizeSlot(sb.timeSlot);
+      if (slot) {
+        if (!customerSlots.has(slot)) {
+          separateStaffSlots.add(slot);
+        }
+      } else {
+        unslottedStaffCount += 1;
+      }
+    });
+
+    const staffSeparateSessions = separateStaffSlots.size + unslottedStaffCount;
+    return paidCustomerSessions + staffSeparateSessions;
   }, [laserBookings]);
 
   const laserStaffBookingsCount = useMemo(() => {
@@ -495,7 +546,34 @@ export const ClosingReportDashboard = ({
       return g && patterns.some(p => g.includes(p.toLowerCase()));
     });
 
-    const sessions = roomBookings.filter(b => !isPureComplimentary(b) && !isStaffGame(b)).length;
+    const customerBookings = roomBookings.filter(b => !isStaffGame(b));
+    const paidCustomerSessions = customerBookings.filter(b => !isPureComplimentary(b)).length;
+
+    // Collect all customer game time slots for this room
+    const customerSlots = new Set(
+      customerBookings
+        .map(b => normalizeSlot(b.timeSlot))
+        .filter(Boolean)
+    );
+
+    // Staff games: count as separate session ONLY when customer game time slot and staff game time slot is different
+    const staffBookings = roomBookings.filter(isStaffGame);
+    const separateStaffSlots = new Set();
+    let unslottedStaffCount = 0;
+
+    staffBookings.forEach(sb => {
+      const slot = normalizeSlot(sb.timeSlot);
+      if (slot) {
+        if (!customerSlots.has(slot)) {
+          separateStaffSlots.add(slot);
+        }
+      } else {
+        unslottedStaffCount += 1;
+      }
+    });
+
+    const staffSeparateSessions = separateStaffSlots.size + unslottedStaffCount;
+    const sessions = paidCustomerSessions + staffSeparateSessions;
     const games = roomBookings.reduce((sum, b) => sum + (Number(b.paxCount) || 0), 0);
     const sale = roomBookings.reduce((sum, b) => sum + (Number(b.totalAmount) || 0), 0);
     
@@ -1505,7 +1583,7 @@ ${worldWarBunkerNotesText}
             {/* Quick Metrics Overview Bar */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div className="bg-cyan-50/50 p-3 rounded-xl border border-cyan-100">
-                <span className="text-xs font-bold text-slate-500 block uppercase">Paid Sessions</span>
+                <span className="text-xs font-bold text-slate-500 block uppercase">Sessions</span>
                 <span className="text-2xl font-black text-cyan-950 font-mono mt-1 block">{laserSessions}</span>
               </div>
               <div className="bg-cyan-50/50 p-3 rounded-xl border border-cyan-100">
