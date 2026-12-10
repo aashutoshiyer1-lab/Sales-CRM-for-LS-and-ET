@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { VENUES, VENUE_DETAILS, PAYMENT_METHODS, OFFERS, REFERENCES, getOperatingHours, isWeekend } from '../config/venueData';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { VENUES, VENUE_DETAILS, PAYMENT_METHODS, OFFERS, REFERENCES, getOperatingHours, isWeekend, normalizeDateString, getLocalDateString } from '../config/venueData';
 import { calculatePricing, formatSentenceCaseInput } from '../utils/pricingEngine';
 import { 
   X, 
@@ -26,12 +26,49 @@ import {
   UserCheck
 } from 'lucide-react';
 
+const getCurrentLocalMinutes = () => {
+  const now = new Date();
+  return now.getHours() * 60 + now.getMinutes();
+};
+
+const buildTimeSlotOptions = (targetDate) => {
+  const hours = getOperatingHours(targetDate);
+  const slots = [];
+  let currMinutes = hours.startMinutes;
+  // Generate slots up to night 1:00 AM (25 * 60 minutes)
+  const endMinutes = 25 * 60;
+
+  while (currMinutes <= endMinutes) {
+    const hRaw = Math.floor(currMinutes / 60);
+    const m = currMinutes % 60;
+    const h24 = hRaw % 24;
+
+    const timeStr = `${String(h24).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+
+    const period = (h24 >= 12 && hRaw < 24) ? 'PM' : 'AM';
+    let h12 = h24;
+    if (h24 === 0) {
+      h12 = 12;
+    } else if (h24 > 12) {
+      h12 = h24 - 12;
+    }
+
+    const isLate = currMinutes > hours.endMinutes;
+    const displayLabel = `${h12}:${String(m).padStart(2, '0')} ${period}${currMinutes === 24 * 60 ? ' (Midnight)' : isLate ? ' (Late Night)' : ''}`;
+
+    slots.push({ value: timeStr, label: displayLabel, isLate, minutes: currMinutes });
+    currMinutes += 15;
+  }
+  return slots;
+};
+
 export const BookingModal = ({ 
   isOpen, 
   onClose, 
   activeVenue, 
   initialSlot = {}, 
   editingBooking = null,
+  bookings = [],
   onSubmitBooking 
 }) => {
   const currentVenueDetails = VENUE_DETAILS[activeVenue];
@@ -41,9 +78,11 @@ export const BookingModal = ({
   const [email, setEmail] = useState('');
   const [paxCount, setPaxCount] = useState('');
   const [gameName, setGameName] = useState('');
-  const [date, setDate] = useState(() => new Date().toISOString().split('T')[0]);
-  const [rateMode, setRateMode] = useState(() => isWeekend(new Date().toISOString().split('T')[0]) ? 'weekend' : 'weekday');
+  const [date, setDate] = useState(() => getLocalDateString());
+  const [rateMode, setRateMode] = useState(() => isWeekend(getLocalDateString()) ? 'weekend' : 'weekday');
   const [timeSlot, setTimeSlot] = useState('11:00');
+  const [nowMinutes, setNowMinutes] = useState(() => getCurrentLocalMinutes());
+  const [showAllDaySlots, setShowAllDaySlots] = useState(false);
   const [offerId, setOfferId] = useState('none');
   const [customDiscountReason, setCustomDiscountReason] = useState('');
   const [customDiscountPercentage, setCustomDiscountPercentage] = useState('50');
@@ -56,6 +95,10 @@ export const BookingModal = ({
   const [staffGameCustomReason, setStaffGameCustomReason] = useState('');
   
   const [isPendingBooking, setIsPendingBooking] = useState(false);
+  const [autoFilledFromToday, setAutoFilledFromToday] = useState(false);
+  const [isNameDropdownOpen, setIsNameDropdownOpen] = useState(false);
+  const lastAutoMatchKeyRef = useRef(null);
+  const skipNextAutoAdaptRef = useRef(false);
 
   const [payments, setPayments] = useState({
     Cash: '',
@@ -70,50 +113,58 @@ export const BookingModal = ({
 
   // Generate dynamic 15-minute interval time slots in 12-hour AM/PM format strictly based on date operating hours
   // Extended up to night 1:00 AM (25 * 60 minutes)
-  const dynamicTimeSlotOptions = useMemo(() => {
-    const hours = getOperatingHours(date);
-    const slots = [];
-    let currMinutes = hours.startMinutes;
-    // Generate slots up to night 1:00 AM (25 * 60 minutes)
-    const endMinutes = 25 * 60;
+  const dynamicTimeSlotOptions = useMemo(() => buildTimeSlotOptions(date), [date]);
 
-    while (currMinutes <= endMinutes) {
-      const hRaw = Math.floor(currMinutes / 60);
-      const m = currMinutes % 60;
-      const h24 = hRaw % 24;
-      
-      const timeStr = `${String(h24).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
-      
-      const period = (h24 >= 12 && hRaw < 24) ? 'PM' : 'AM';
-      let h12 = h24;
-      if (h24 === 0) {
-        h12 = 12;
-      } else if (h24 > 12) {
-        h12 = h24 - 12;
-      }
-      
-      const isLate = currMinutes > hours.endMinutes;
-      const displayLabel = `${h12}:${String(m).padStart(2, '0')} ${period}${currMinutes === 24 * 60 ? ' (Midnight)' : isLate ? ' (Late Night)' : ''}`;
+  const isTodaySelected = normalizeDateString(date) === getLocalDateString();
+  const shouldFilterTodaySlots = isTodaySelected && !editingBooking && !showAllDaySlots;
 
-      slots.push({ value: timeStr, label: displayLabel, isLate });
-      currMinutes += 15;
-    }
-    return slots;
-  }, [date]);
+  const visibleTimeSlotOptions = useMemo(() => {
+    if (!shouldFilterTodaySlots) return dynamicTimeSlotOptions;
+    const filtered = dynamicTimeSlotOptions.filter((s) => s.minutes >= nowMinutes - 60);
+    return filtered.length > 0 ? filtered : dynamicTimeSlotOptions;
+  }, [dynamicTimeSlotOptions, shouldFilterTodaySlots, nowMinutes]);
 
+  const canToggleShowAllSlots = useMemo(() => {
+    if (!isTodaySelected || editingBooking) return false;
+    return dynamicTimeSlotOptions.some((s) => s.minutes < nowMinutes - 60);
+  }, [isTodaySelected, editingBooking, dynamicTimeSlotOptions, nowMinutes]);
+
+  // Refresh local clock every 60s while modal is open so today's 1-hour-ago window stays live
   useEffect(() => {
     if (!isOpen) return;
+    setNowMinutes(getCurrentLocalMinutes());
+    const intervalId = setInterval(() => {
+      setNowMinutes(getCurrentLocalMinutes());
+    }, 60000);
+    return () => clearInterval(intervalId);
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      lastAutoMatchKeyRef.current = null;
+      skipNextAutoAdaptRef.current = false;
+      setAutoFilledFromToday(false);
+      setIsNameDropdownOpen(false);
+      return;
+    }
+
+    lastAutoMatchKeyRef.current = null;
+    skipNextAutoAdaptRef.current = true;
+    setAutoFilledFromToday(false);
+    setIsNameDropdownOpen(false);
 
     if (editingBooking) {
-      setCustomerName(editingBooking.customerName || '');
+      setCustomerName((editingBooking.customerName || '').toUpperCase());
       setPhone(editingBooking.phone || '');
       setEmail(editingBooking.email || '');
       setPaxCount(editingBooking.paxCount ? String(editingBooking.paxCount) : '');
       setGameName(editingBooking.gameName || '');
-      const targetDate = editingBooking.date || new Date().toISOString().split('T')[0];
+      const targetDate = editingBooking.date || getLocalDateString();
+      const targetSlots = buildTimeSlotOptions(targetDate);
       setDate(targetDate);
       setRateMode(editingBooking.rateMode || (isWeekend(targetDate) ? 'weekend' : 'weekday'));
       setTimeSlot(editingBooking.timeSlot || '11:00');
+      setShowAllDaySlots(false);
       setOfferId(editingBooking.offerId || 'none');
       setCustomDiscountReason(editingBooking.customDiscountReason || (editingBooking.offerId === 'custom_discount' ? editingBooking.offerName : '') || '');
       setCustomDiscountPercentage(editingBooking.discountPercentage !== undefined ? String(editingBooking.discountPercentage) : '50');
@@ -122,7 +173,7 @@ export const BookingModal = ({
       setCategoryOverride(editingBooking.categoryOverride || '');
       setIsPendingBooking(editingBooking.status === 'Pending');
       setShowComplimentaryCategoryConfirm(false);
-      setIsCustomTimeMode(Boolean(editingBooking.timeSlot && !dynamicTimeSlotOptions.some(s => s.value === editingBooking.timeSlot)));
+      setIsCustomTimeMode(Boolean(editingBooking.timeSlot && !targetSlots.some(s => s.value === editingBooking.timeSlot)));
       setStaffGameScenario(editingBooking.staffGameScenario || 'customer_request');
       setStaffGameCustomReason(editingBooking.staffGameCustomReason || '');
       
@@ -136,15 +187,43 @@ export const BookingModal = ({
         'Activity Kids': (prevPay['Activity Kids'] || prevPay['Activity kids']) ? String(prevPay['Activity Kids'] || prevPay['Activity kids']) : '',
       });
     } else {
+      const freshNowMinutes = getCurrentLocalMinutes();
+      setNowMinutes(freshNowMinutes);
       setCustomerName('');
       setPhone('');
       setEmail('');
       setPaxCount('');
       setGameName('');
-      const targetDate = initialSlot.date || new Date().toISOString().split('T')[0];
+      const targetDate = initialSlot.date || getLocalDateString();
+      const targetSlots = buildTimeSlotOptions(targetDate);
+      const isTargetToday = normalizeDateString(targetDate) === getLocalDateString();
       setDate(targetDate);
       setRateMode(isWeekend(targetDate) ? 'weekend' : 'weekday');
-      setTimeSlot(initialSlot.timeSlot || '11:00');
+
+      if (initialSlot.timeSlot) {
+        setTimeSlot(initialSlot.timeSlot);
+        if (isTargetToday) {
+          const matchedSlot = targetSlots.find(s => s.value === initialSlot.timeSlot);
+          let slotMins = matchedSlot?.minutes;
+          if (slotMins === undefined && /^\d{1,2}:\d{2}$/.test(initialSlot.timeSlot)) {
+            const [hStr, mStr] = initialSlot.timeSlot.split(':');
+            slotMins = parseInt(hStr, 10) * 60 + parseInt(mStr, 10);
+          }
+          setShowAllDaySlots(slotMins !== undefined && slotMins < freshNowMinutes - 60);
+        } else {
+          setShowAllDaySlots(false);
+        }
+      } else {
+        setShowAllDaySlots(false);
+        if (isTargetToday) {
+          const filteredSlots = targetSlots.filter(s => s.minutes >= freshNowMinutes - 60);
+          const upcomingSlot = targetSlots.find(s => s.minutes >= freshNowMinutes) || filteredSlots[0] || targetSlots[0];
+          setTimeSlot(upcomingSlot?.value || '11:00');
+        } else {
+          setTimeSlot(targetSlots[0]?.value || '11:00');
+        }
+      }
+
       setOfferId('none');
       setCustomDiscountReason('');
       setCustomDiscountPercentage('50');
@@ -174,6 +253,108 @@ export const BookingModal = ({
     }
   }, [date, isOpen, editingBooking]);
 
+  // Same-day non-cancelled bookings deduplicated by customer name (most recent booking first)
+  const sameDayCustomers = useMemo(() => {
+    const targetDate = normalizeDateString(date);
+    if (!targetDate || !Array.isArray(bookings) || bookings.length === 0) return [];
+
+    const sortedDayBookings = bookings
+      .filter((b) => (
+        b &&
+        b.status !== 'Cancelled' &&
+        normalizeDateString(b.date) === targetDate &&
+        typeof b.customerName === 'string' &&
+        b.customerName.trim().length > 0
+      ))
+      .sort((a, b) => {
+        const timeA = new Date(a.updatedAt || a.createdAt || 0).getTime() || 0;
+        const timeB = new Date(b.updatedAt || b.createdAt || 0).getTime() || 0;
+        return timeB - timeA;
+      });
+
+    const seen = new Map();
+    for (const b of sortedDayBookings) {
+      const normalizedName = b.customerName.trim().toUpperCase();
+      if (!seen.has(normalizedName)) {
+        seen.set(normalizedName, {
+          name: normalizedName,
+          phone: (b.phone || '').trim(),
+          paxCount: b.paxCount !== undefined && b.paxCount !== null && b.paxCount !== '' ? String(b.paxCount) : '',
+          email: (b.email || '').trim(),
+          gameName: b.gameName || '',
+          timeSlot: b.timeSlot || ''
+        });
+      }
+    }
+    return Array.from(seen.values());
+  }, [bookings, date]);
+
+  const matchingCustomerSuggestions = useMemo(() => {
+    if (editingBooking) return [];
+    const query = customerName.trim().toUpperCase();
+    if (!query) return [];
+    const matches = sameDayCustomers.filter((c) => c.name.includes(query));
+    if (matches.length === 1 && matches[0].name === query) {
+      return [];
+    }
+    return matches;
+  }, [sameDayCustomers, customerName, editingBooking]);
+
+  // Auto-populate phone, paxCount, and empty email when customerName exactly matches a same-day booking
+  useEffect(() => {
+    if (!isOpen || editingBooking) return;
+
+    const normalizedInput = customerName.trim().toUpperCase();
+    const normalizedDate = normalizeDateString(date);
+
+    if (!normalizedInput) {
+      lastAutoMatchKeyRef.current = null;
+      setAutoFilledFromToday(false);
+      return;
+    }
+
+    const exactMatch = sameDayCustomers.find((c) => c.name === normalizedInput);
+    if (!exactMatch) {
+      lastAutoMatchKeyRef.current = null;
+      setAutoFilledFromToday(false);
+      return;
+    }
+
+    const matchKey = `${normalizedDate}::${exactMatch.name}`;
+    if (lastAutoMatchKeyRef.current === matchKey) {
+      return;
+    }
+
+    lastAutoMatchKeyRef.current = matchKey;
+    if (exactMatch.phone) {
+      setPhone(exactMatch.phone);
+    }
+    if (exactMatch.paxCount) {
+      setPaxCount(exactMatch.paxCount);
+    }
+    if (exactMatch.email) {
+      setEmail((prev) => (prev && prev.trim() ? prev : exactMatch.email));
+    }
+    setAutoFilledFromToday(true);
+  }, [isOpen, editingBooking, customerName, date, sameDayCustomers]);
+
+  const handleSelectCustomerSuggestion = (suggestion) => {
+    const normalizedDate = normalizeDateString(date);
+    lastAutoMatchKeyRef.current = `${normalizedDate}::${suggestion.name}`;
+    setCustomerName(suggestion.name);
+    if (suggestion.phone) {
+      setPhone(suggestion.phone);
+    }
+    if (suggestion.paxCount) {
+      setPaxCount(suggestion.paxCount);
+    }
+    if (suggestion.email) {
+      setEmail((prev) => (prev && prev.trim() ? prev : suggestion.email));
+    }
+    setAutoFilledFromToday(true);
+    setIsNameDropdownOpen(false);
+  };
+
   const [, setRateOverrideTick] = useState(0);
 
   useEffect(() => {
@@ -182,17 +363,18 @@ export const BookingModal = ({
     return () => window.removeEventListener('crm_price_override_updated', handleOverrideUpdate);
   }, []);
 
-  // Auto-adapt timeSlot whenever date changes to match valid operating hours for that day (weekday vs weekend)
+  // Auto-adapt timeSlot whenever date or visible options change so selected slot stays valid
   useEffect(() => {
-    if (!isOpen || dynamicTimeSlotOptions.length === 0 || isCustomTimeMode) return;
-    const isValidSlot = dynamicTimeSlotOptions.some(s => s.value === timeSlot);
-    if (!isValidSlot) {
-      if (timeSlot && /^\d{1,2}:\d{2}$/.test(timeSlot)) {
-        return;
+    const shouldSkip = skipNextAutoAdaptRef.current;
+    skipNextAutoAdaptRef.current = false;
+    if (!isOpen || visibleTimeSlotOptions.length === 0 || isCustomTimeMode || shouldSkip) return;
+    setTimeSlot((prev) => {
+      if (visibleTimeSlotOptions.some((s) => s.value === prev)) {
+        return prev;
       }
-      setTimeSlot(dynamicTimeSlotOptions[0].value);
-    }
-  }, [date, dynamicTimeSlotOptions, isOpen, isCustomTimeMode]);
+      return visibleTimeSlotOptions[0].value;
+    });
+  }, [date, visibleTimeSlotOptions, isOpen, isCustomTimeMode]);
 
   // Pricing Calculation
   const pricingInfo = calculatePricing({
@@ -319,7 +501,7 @@ export const BookingModal = ({
     const shouldBeConfirmed = !isPendingBooking || (currentSplitTotal >= finalTotalAmount && finalTotalAmount > 0);
 
     const bookingPayload = {
-      customerName: customerName.trim(),
+      customerName: customerName.trim().toUpperCase(),
       phone: phone.trim(),
       email: email.trim(),
       venue: activeVenue,
@@ -439,12 +621,65 @@ export const BookingModal = ({
                   type="text"
                   required
                   autoComplete="off"
-                  placeholder="Full customer name"
+                  placeholder="FULL CUSTOMER NAME"
                   value={customerName}
-                  onChange={(e) => setCustomerName(e.target.value)}
-                  className="w-full pl-10 pr-3 py-2.5 rounded-xl bg-white border border-slate-300 text-sm text-slate-900 placeholder-slate-400 focus:border-cyan-600 focus:ring-2 focus:ring-cyan-100 focus:outline-none font-semibold shadow-sm"
+                  onFocus={() => {
+                    if (!editingBooking && customerName.trim()) {
+                      setIsNameDropdownOpen(true);
+                    }
+                  }}
+                  onBlur={() => {
+                    setTimeout(() => setIsNameDropdownOpen(false), 150);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') setIsNameDropdownOpen(false);
+                  }}
+                  onChange={(e) => {
+                    setCustomerName(e.target.value.toUpperCase());
+                    if (!editingBooking) {
+                      setIsNameDropdownOpen(true);
+                    }
+                  }}
+                  className="w-full pl-10 pr-3 py-2.5 rounded-xl bg-white border border-slate-300 text-sm text-slate-900 placeholder-slate-400 focus:border-cyan-600 focus:ring-2 focus:ring-cyan-100 focus:outline-none font-semibold shadow-sm uppercase"
                 />
+
+                {!editingBooking && isNameDropdownOpen && matchingCustomerSuggestions.length > 0 && (
+                  <div className="absolute left-0 right-0 top-full mt-1 z-30 bg-white border border-slate-300 rounded-xl shadow-xl max-h-48 overflow-y-auto divide-y divide-slate-100">
+                    <div className="px-3 py-1.5 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                      Today&apos;s Customers ({matchingCustomerSuggestions.length})
+                    </div>
+                    {matchingCustomerSuggestions.map((s) => (
+                      <button
+                        key={s.name}
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => handleSelectCustomerSuggestion(s)}
+                        className="w-full px-3 py-2 text-left hover:bg-cyan-50 transition-colors flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-extrabold text-slate-900 truncate">{s.name}</div>
+                          {s.gameName && (
+                            <div className="text-[10px] text-slate-500 truncate">
+                              {s.gameName}{s.timeSlot ? ` • ${s.timeSlot}` : ''}
+                            </div>
+                          )}
+                        </div>
+                        <div className="text-right shrink-0 font-mono text-[11px] font-bold text-cyan-800">
+                          {s.phone && <div>{s.phone}</div>}
+                          {s.paxCount && <div className="text-[10px] text-slate-600">{s.paxCount} Pax</div>}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
+
+              {!editingBooking && autoFilledFromToday && (
+                <div className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-300 text-[11px] font-bold text-emerald-800 shadow-2xs">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>Auto-filled phone &amp; group size from today&apos;s booking</span>
+                </div>
+              )}
             </div>
 
             {/* Phone */}
@@ -541,23 +776,37 @@ export const BookingModal = ({
                   type="date"
                   value={date}
                   onClick={(e) => { try { e.target.showPicker(); } catch (_) {} }}
-                  onChange={(e) => setDate(e.target.value)}
+                  onChange={(e) => {
+                    setDate(e.target.value);
+                    setShowAllDaySlots(false);
+                  }}
                   className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-cyan-300 text-xs sm:text-sm font-mono font-bold text-slate-900 focus:outline-none cursor-pointer shadow-xs"
                 />
               </div>
               
               <div className="p-2.5 rounded-2xl bg-amber-100/60 border border-amber-300">
-                <div className="flex items-center justify-between mb-1">
+                <div className="flex items-center justify-between gap-1 mb-1 flex-wrap">
                   <label className="block text-[11px] font-black text-amber-800 uppercase tracking-wider flex items-center gap-1">
                     <Clock className="w-3.5 h-3.5 text-amber-700" /> Time Slot (Till 12 AM)
                   </label>
-                  <button
-                    type="button"
-                    onClick={() => setIsCustomTimeMode(!isCustomTimeMode)}
-                    className="text-[10px] font-mono font-bold text-amber-900 bg-amber-200 hover:bg-amber-300 px-1.5 py-0.5 rounded transition-all"
-                  >
-                    {isCustomTimeMode ? 'Pick from List' : 'Custom Time'}
-                  </button>
+                  <div className="flex items-center gap-1">
+                    {!isCustomTimeMode && canToggleShowAllSlots && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllDaySlots(prev => !prev)}
+                        className="text-[10px] font-mono font-bold text-amber-900 bg-white/90 hover:bg-amber-200 border border-amber-300 px-1.5 py-0.5 rounded transition-all"
+                      >
+                        {showAllDaySlots ? 'Recent+Upcoming' : 'Show All'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setIsCustomTimeMode(!isCustomTimeMode)}
+                      className="text-[10px] font-mono font-bold text-amber-900 bg-amber-200 hover:bg-amber-300 px-1.5 py-0.5 rounded transition-all"
+                    >
+                      {isCustomTimeMode ? 'Pick from List' : 'Custom Time'}
+                    </button>
+                  </div>
                 </div>
                 {isCustomTimeMode ? (
                   <input
@@ -573,20 +822,24 @@ export const BookingModal = ({
                     onChange={(e) => setTimeSlot(e.target.value)}
                     className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-amber-300 text-xs sm:text-sm font-mono font-bold text-amber-900 focus:outline-none cursor-pointer"
                   >
-                    <optgroup label="Standard Operating Hours">
-                      {dynamicTimeSlotOptions.filter(s => !s.isLate).map((s) => (
-                        <option key={s.value} value={s.value}>
-                          {s.label}
-                        </option>
-                      ))}
-                    </optgroup>
-                    <optgroup label="🌙 Extended / Late Night Slots (Till 1 AM)">
-                      {dynamicTimeSlotOptions.filter(s => s.isLate).map((s) => (
-                        <option key={s.value} value={s.value}>
-                          {s.label}
-                        </option>
-                      ))}
-                    </optgroup>
+                    {visibleTimeSlotOptions.some(s => !s.isLate) && (
+                      <optgroup label="Standard Operating Hours">
+                        {visibleTimeSlotOptions.filter(s => !s.isLate).map((s) => (
+                          <option key={s.value} value={s.value}>
+                            {s.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {visibleTimeSlotOptions.some(s => s.isLate) && (
+                      <optgroup label="🌙 Extended / Late Night Slots (Till 1 AM)">
+                        {visibleTimeSlotOptions.filter(s => s.isLate).map((s) => (
+                          <option key={s.value} value={s.value}>
+                            {s.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
                   </select>
                 )}
               </div>

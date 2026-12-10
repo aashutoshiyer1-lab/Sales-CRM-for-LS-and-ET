@@ -260,6 +260,7 @@ export function App() {
         activeVenue={activeVenue}
         initialSlot={selectedSlotInfo}
         editingBooking={editingBooking}
+        bookings={bookings}
         onSubmitBooking={handleSaveOrUpdateBooking}
       />
 

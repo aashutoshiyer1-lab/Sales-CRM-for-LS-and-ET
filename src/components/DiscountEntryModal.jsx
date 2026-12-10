@@ -66,7 +66,7 @@ export const formatSingleDiscountNote = (entry, forPreview = false) => {
   const attachDetails = (baseText) => {
     let res = baseText;
     if (!isCompl && !reason.includes('staff')) {
-      if (entry.customerName && entry.customerName.trim()) res += `\nCustomer Name: ${entry.customerName.trim()}`;
+      if (entry.customerName && entry.customerName.trim()) res += `\nCustomer Name: ${entry.customerName.trim().toUpperCase()}`;
       if (entry.phone && entry.phone.trim()) res += `\nMobile Number: ${entry.phone.trim()}`;
     }
     return res;
@@ -256,7 +256,7 @@ export const DiscountEntryModal = ({
       setStaffGameCustomReason(initialEntry.staffGameCustomReason || '');
       setReference(initialEntry.reference || 'Nayeem Sir');
       setCustomFullNote(initialEntry.customFullNote || '');
-      setCustomerName(initialEntry.customerName || '');
+      setCustomerName((initialEntry.customerName || '').toUpperCase());
       setPhone(initialEntry.phone || '');
     } else {
       setCategory('escape');
@@ -358,7 +358,7 @@ export const DiscountEntryModal = ({
     staffGameCustomReason: (reason === 'staff game' && staffGameScenario === 'custom_scenario') ? staffGameCustomReason.trim() : null,
     reference: isCustomReason || isOnlineReason ? '' : (reference || 'Nayeem Sir'),
     customFullNote,
-    customerName,
+    customerName: customerName.trim().toUpperCase(),
     phone
   };
 
@@ -651,10 +651,10 @@ export const DiscountEntryModal = ({
               <label className="text-xs font-bold text-slate-700 block mb-1">Customer Name (Optional)</label>
               <input
                 type="text"
-                placeholder="e.g. Rahul Sharma"
+                placeholder="e.g. RAHUL SHARMA"
                 value={customerName}
-                onChange={(e) => setCustomerName(e.target.value)}
-                className="w-full text-xs font-bold p-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:ring-2 focus:ring-indigo-500"
+                onChange={(e) => setCustomerName(e.target.value.toUpperCase())}
+                className="w-full text-xs font-bold p-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:ring-2 focus:ring-indigo-500 uppercase"
               />
             </div>
             <div>
