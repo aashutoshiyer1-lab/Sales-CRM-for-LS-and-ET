@@ -10,9 +10,12 @@ import {
   Gift,
   UserCheck,
   ArrowDown,
+  ArrowLeft,
   Calendar,
   Hash,
-  Tag
+  Tag,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 import { getBookingCategory } from '../utils/pricingEngine';
 
@@ -35,6 +38,7 @@ const TIER_DEFINITIONS = [
     id: '30m',
     minutes: 30,
     title: '30 MINUTES TIER',
+    focusedSummaryTitle: '30 MINUTES TOTAL MEMBERS & SALES',
     shortLabel: '30 Mins',
     totalLabel: '30 Mins',
     badge: '30m',
@@ -43,9 +47,11 @@ const TIER_DEFINITIONS = [
       borderStrong: 'border-cyan-400/70',
       bg: 'bg-cyan-950/30',
       headerBg: 'bg-gradient-to-r from-cyan-950/80 via-slate-900 to-slate-900',
+      focusedBg: 'bg-gradient-to-b from-slate-900 via-slate-900 to-cyan-950/25',
       pill: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40',
       activePill: 'bg-cyan-500 text-slate-950 border-cyan-400',
       text: 'text-cyan-300',
+      dot: 'bg-cyan-400',
       totalCell: 'bg-cyan-500/15 text-cyan-200 border-cyan-500/40',
       line: 'bg-cyan-500/50',
       arrow: 'text-cyan-400'
@@ -60,6 +66,7 @@ const TIER_DEFINITIONS = [
     id: '60m',
     minutes: 60,
     title: '60 MINUTES TIER',
+    focusedSummaryTitle: '60 MINUTES TOTAL MEMBERS & SALES',
     shortLabel: '60 Mins',
     totalLabel: '60 Mins',
     badge: '60m',
@@ -68,9 +75,11 @@ const TIER_DEFINITIONS = [
       borderStrong: 'border-amber-400/70',
       bg: 'bg-amber-950/25',
       headerBg: 'bg-gradient-to-r from-amber-950/70 via-slate-900 to-slate-900',
+      focusedBg: 'bg-gradient-to-b from-slate-900 via-slate-900 to-amber-950/25',
       pill: 'bg-amber-500/15 text-amber-300 border-amber-500/40',
       activePill: 'bg-amber-500 text-slate-950 border-amber-400',
       text: 'text-amber-300',
+      dot: 'bg-amber-400',
       totalCell: 'bg-amber-500/15 text-amber-200 border-amber-500/40',
       line: 'bg-amber-500/50',
       arrow: 'text-amber-400'
@@ -84,6 +93,7 @@ const TIER_DEFINITIONS = [
     id: '75m',
     minutes: 75,
     title: '75 MINUTES TIER (STANDALONE)',
+    focusedSummaryTitle: '75 MINUTES TOTAL MEMBERS & SALES',
     shortLabel: '75 Mins',
     totalLabel: '75 Mins',
     badge: '75m',
@@ -92,9 +102,11 @@ const TIER_DEFINITIONS = [
       borderStrong: 'border-emerald-400/70',
       bg: 'bg-emerald-950/25',
       headerBg: 'bg-gradient-to-r from-emerald-950/75 via-slate-900 to-slate-900',
+      focusedBg: 'bg-gradient-to-b from-slate-900 via-slate-900 to-emerald-950/25',
       pill: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40',
       activePill: 'bg-emerald-500 text-slate-950 border-emerald-400',
       text: 'text-emerald-300',
+      dot: 'bg-emerald-400',
       totalCell: 'bg-emerald-500/15 text-emerald-200 border-emerald-500/40',
       line: 'bg-emerald-500/50',
       arrow: 'text-emerald-400'
@@ -194,6 +206,221 @@ const formatDisplayTime = (slot) => {
   return s;
 };
 
+const BracketSplitMatrix = ({ tier }) => (
+  <div className="rounded-xl border border-slate-800 bg-slate-950/90 overflow-hidden">
+    <div className="px-4 py-2.5 bg-slate-900/90 border-b border-slate-800 flex items-center justify-between gap-2 flex-wrap">
+      <span className="text-xs font-black uppercase tracking-wider text-slate-200 flex items-center gap-1.5">
+        <Users className={`w-3.5 h-3.5 ${tier.accent.arrow}`} />
+        {tier.shortLabel} Bracket Split Breakdown (Players by Category)
+      </span>
+      <span className="text-[11px] text-slate-400 font-semibold">
+        Read across for exact {tier.totalLabel} category totals
+      </span>
+    </div>
+
+    <div className="overflow-x-auto">
+      <table className="w-full text-left border-collapse">
+        <thead>
+          <tr className="border-b border-slate-800 bg-slate-900/50 text-[11px] uppercase tracking-wider text-slate-400">
+            <th className="py-2.5 px-3.5 font-extrabold">Player Bracket</th>
+            {tier.rooms.map((room) => (
+              <th key={room.key} className="py-2.5 px-3 font-extrabold text-center">
+                {room.name} <span className="text-slate-500">({room.duration})</span>
+              </th>
+            ))}
+            <th className={`py-2.5 px-3.5 font-black text-center border-l border-slate-800 ${tier.accent.text}`}>
+              Total for {tier.totalLabel}
+            </th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-slate-800/80 text-sm">
+          {[
+            { label: '2–3 Players', field: 'bracket2to3', saleField: 'sale2to3', tag: '2–3' },
+            { label: '4–6 Players', field: 'bracket4to6', saleField: 'sale4to6', tag: '4–6' },
+            { label: '7+ Players', field: 'bracket7plus', saleField: 'sale7plus', tag: '7+' }
+          ].map((row) => (
+            <tr key={row.field} className="hover:bg-slate-900/50 transition-colors">
+              <td className="py-2.5 px-3.5 font-bold text-slate-200 whitespace-nowrap">
+                <span className="inline-flex items-center gap-2">
+                  <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-xs font-mono font-black text-white">
+                    {row.tag}
+                  </span>
+                  <span className="text-xs sm:text-sm text-slate-200">
+                    {row.label}{' '}
+                    <span className={`font-bold ${tier.accent.text}`}>({tier.shortLabel})</span>
+                  </span>
+                </span>
+              </td>
+              {tier.rooms.map((room) => (
+                <td key={room.key} className="py-2.5 px-3 text-center font-mono">
+                  <span className={`text-base font-black ${room[row.field] > 0 ? 'text-white' : 'text-slate-600'}`}>
+                    {room[row.field]}
+                  </span>
+                  {room[row.saleField] > 0 && (
+                    <span className="block text-[10px] text-slate-400">
+                      ₹{room[row.saleField].toLocaleString()}
+                    </span>
+                  )}
+                </td>
+              ))}
+              <td className="py-2.5 px-3.5 text-center border-l border-slate-800 bg-slate-900/40">
+                <div className={`inline-flex flex-col items-center px-3 py-1 rounded-lg border font-mono ${tier.accent.totalCell}`}>
+                  <span className="text-base sm:text-lg font-black leading-tight">
+                    {tier.totals[row.field]}
+                  </span>
+                  <span className="text-[10px] font-bold opacity-90">
+                    {tier.shortLabel} {row.tag} Total
+                  </span>
+                </div>
+              </td>
+            </tr>
+          ))}
+          <tr className="bg-slate-900/70 border-t border-slate-700 font-mono">
+            <td className="py-2.5 px-3.5 text-xs font-black uppercase tracking-wider text-slate-200">
+              {tier.shortLabel} Total Members
+            </td>
+            {tier.rooms.map((room) => (
+              <td key={room.key} className="py-2.5 px-3 text-center text-sm font-black text-slate-200">
+                {room.games}
+              </td>
+            ))}
+            <td className={`py-2.5 px-3.5 text-center border-l border-slate-800 text-base font-black ${tier.accent.text}`}>
+              {tier.totals.games}
+            </td>
+          </tr>
+          <tr className="bg-slate-900/50 border-t border-slate-800 font-mono">
+            <td className="py-2.5 px-3.5 text-xs font-black uppercase tracking-wider text-slate-300">
+              {tier.shortLabel} Total Sale (₹)
+            </td>
+            {tier.rooms.map((room) => (
+              <td key={room.key} className="py-2.5 px-3 text-center text-xs sm:text-sm font-bold text-slate-300">
+                ₹{room.sale.toLocaleString()}
+              </td>
+            ))}
+            <td className={`py-2.5 px-3.5 text-center border-l border-slate-800 text-sm sm:text-base font-black ${tier.accent.text}`}>
+              ₹{tier.totals.sale.toLocaleString()}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+);
+
+const CollapsibleRoomCards = ({ tier, isExpanded, onToggle }) => {
+  const roomCountLabel = `${tier.rooms.length} ${tier.rooms.length === 1 ? 'Room' : 'Rooms'}`;
+
+  return (
+    <div className="space-y-3">
+      <div className="flex justify-center">
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={isExpanded}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl border text-xs sm:text-sm font-extrabold transition-all ${
+            isExpanded
+              ? `${tier.accent.borderStrong} ${tier.accent.bg} text-white`
+              : `${tier.accent.border} bg-slate-950 hover:bg-slate-900 text-slate-200 hover:text-white`
+          }`}
+        >
+          <span>
+            {isExpanded
+              ? `Hide Individual Room Split-Down (${roomCountLabel})`
+              : `Split Down by Individual Room (${roomCountLabel})`}
+          </span>
+          {isExpanded ? (
+            <ChevronUp className={`w-4 h-4 ${tier.accent.arrow}`} />
+          ) : (
+            <ChevronDown className={`w-4 h-4 ${tier.accent.arrow}`} />
+          )}
+        </button>
+      </div>
+
+      {isExpanded && (
+        <div className="flex flex-col items-center">
+          <div className={`w-0.5 h-3 ${tier.accent.line}`} />
+          {tier.rooms.length > 1 && (
+            <div
+              className={`hidden md:block h-0.5 ${tier.accent.line} ${
+                tier.rooms.length === 3 ? 'w-2/3' : 'w-1/2'
+              }`}
+            />
+          )}
+          <div
+            className={`w-full grid gap-4 ${
+              tier.rooms.length === 3
+                ? 'grid-cols-1 md:grid-cols-3'
+                : tier.rooms.length === 2
+                  ? 'grid-cols-1 md:grid-cols-2'
+                  : 'grid-cols-1 max-w-xl mx-auto'
+            }`}
+          >
+            {tier.rooms.map((room) => (
+              <div key={room.key} className="flex flex-col items-center">
+                <div className={`hidden md:block w-0.5 h-3 ${tier.accent.line}`} />
+                <ArrowDown className={`w-4 h-4 -mt-1 mb-2 ${tier.accent.arrow}`} />
+
+                {/* Individual Room Card */}
+                <div className={`w-full rounded-xl border ${tier.accent.border} bg-slate-950 p-4 space-y-3 shadow-md`}>
+                  <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-slate-800">
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h4 className="text-sm sm:text-base font-black text-white">
+                          {room.name}
+                        </h4>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${tier.accent.pill}`}>
+                          {room.duration}
+                        </span>
+                      </div>
+                    </div>
+                    <span className={`font-mono font-black text-sm sm:text-base ${tier.accent.text}`}>
+                      ₹{room.sale.toLocaleString()}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-4 gap-2 text-center">
+                    <div className="bg-slate-900 rounded-lg p-2 border border-slate-800">
+                      <span className="text-[10px] font-bold text-slate-400 uppercase block">Sessions</span>
+                      <span className="text-base font-black font-mono text-slate-100">{room.sessions}</span>
+                    </div>
+                    <div className="bg-slate-900 rounded-lg p-2 border border-slate-800">
+                      <span className="text-[10px] font-bold text-slate-400 uppercase block">Members</span>
+                      <span className="text-base font-black font-mono text-white">{room.games}</span>
+                    </div>
+                    <div className="bg-slate-900 rounded-lg p-2 border border-slate-800">
+                      <span className="text-[10px] font-bold text-purple-300 uppercase block">Compl</span>
+                      <span className="text-base font-black font-mono text-purple-200">{room.compl}</span>
+                    </div>
+                    <div className="bg-slate-900 rounded-lg p-2 border border-slate-800">
+                      <span className="text-[10px] font-bold text-sky-300 uppercase block">Staff</span>
+                      <span className="text-base font-black font-mono text-sky-200">{room.staff}</span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2 pt-1">
+                    <div className="bg-slate-900/70 border border-slate-800 rounded-lg px-2.5 py-2 text-center">
+                      <span className="text-[10px] font-bold text-slate-400 block">2–3 Players</span>
+                      <span className="text-sm font-black font-mono text-white">{room.bracket2to3}</span>
+                    </div>
+                    <div className="bg-slate-900/70 border border-slate-800 rounded-lg px-2.5 py-2 text-center">
+                      <span className="text-[10px] font-bold text-slate-400 block">4–6 Players</span>
+                      <span className="text-sm font-black font-mono text-white">{room.bracket4to6}</span>
+                    </div>
+                    <div className="bg-slate-900/70 border border-slate-800 rounded-lg px-2.5 py-2 text-center">
+                      <span className="text-[10px] font-bold text-slate-400 block">7+ Players</span>
+                      <span className="text-sm font-black font-mono text-white">{room.bracket7plus}</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const EscapeTimeSplitModal = ({
   isOpen,
   onClose,
@@ -206,6 +433,11 @@ export const EscapeTimeSplitModal = ({
   const [activeTab, setActiveTab] = useState('hierarchy');
   const [tierFilter, setTierFilter] = useState('all');
   const [timelineTierFilter, setTimelineTierFilter] = useState('all');
+  const [expandedRoomSplits, setExpandedRoomSplits] = useState({
+    '30m': false,
+    '60m': false,
+    '75m': false
+  });
 
   const checkComplimentary = isPureComplimentary || defaultIsPureComplimentary;
   const checkStaffGame = isStaffGame || defaultIsStaffGame;
@@ -218,6 +450,13 @@ export const EscapeTimeSplitModal = ({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
+
+  const toggleRoomSplit = (tierId) => {
+    setExpandedRoomSplits((prev) => ({
+      ...prev,
+      [tierId]: !prev[tierId]
+    }));
+  };
 
   const tiersData = useMemo(() => {
     return TIER_DEFINITIONS.map((tier) => {
@@ -306,6 +545,11 @@ export const EscapeTimeSplitModal = ({
     );
   }, [tiersData]);
 
+  const focusedTier = useMemo(() => {
+    if (tierFilter === 'all') return null;
+    return tiersData.find((t) => t.id === tierFilter) || null;
+  }, [tiersData, tierFilter]);
+
   const sortedTimeline = useMemo(() => {
     const list = Array.isArray(escapeBookings) ? [...escapeBookings] : [];
     return list
@@ -328,11 +572,6 @@ export const EscapeTimeSplitModal = ({
         return a.idx - b.idx;
       });
   }, [escapeBookings, checkComplimentary, checkStaffGame]);
-
-  const visibleTiers = useMemo(() => {
-    if (tierFilter === 'all') return tiersData;
-    return tiersData.filter((t) => t.id === tierFilter);
-  }, [tiersData, tierFilter]);
 
   const filteredTimeline = useMemo(() => {
     if (timelineTierFilter === 'all') return sortedTimeline;
@@ -377,7 +616,9 @@ export const EscapeTimeSplitModal = ({
                   Auto-Calculated from Confirmed Bookings
                 </span>
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-800/80 border border-slate-700 text-slate-300 font-semibold">
-                  Order: 30m → 60m → 75m
+                  {activeTab === 'hierarchy' && focusedTier
+                    ? `Focused: ${focusedTier.shortLabel} Only`
+                    : 'Order: 30m → 60m → 75m'}
                 </span>
               </div>
             </div>
@@ -453,83 +694,176 @@ export const EscapeTimeSplitModal = ({
         {/* Scrollable Body */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6 bg-slate-950">
           {activeTab === 'hierarchy' ? (
-            <>
-              {/* ROOT SUMMARY NODE */}
-              <div className="flex flex-col items-center">
-                <div className="w-full max-w-4xl rounded-2xl border-2 border-red-500/50 bg-gradient-to-b from-slate-900 via-slate-900 to-red-950/20 p-4 sm:p-5 shadow-lg">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-800">
-                    <div className="flex items-center gap-2">
-                      <span className="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse" />
-                      <h3 className="text-xs sm:text-sm font-black uppercase tracking-widest text-red-300">
-                        ESCAPE TIME TOTAL MEMBERS &amp; SALES
-                      </h3>
+            focusedTier ? (
+              /* FOCUSED SINGLE-TIER VIEW (STRICT ISOLATION: ZERO OTHER TIERS OR OVERALL TOTALS) */
+              <div className="space-y-5">
+                <div className="flex flex-col items-center">
+                  <div className={`w-full max-w-4xl rounded-2xl border-2 ${focusedTier.accent.borderStrong} ${focusedTier.accent.focusedBg} p-4 sm:p-5 shadow-lg`}>
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-3 border-b border-slate-800">
+                      <div className="flex items-center gap-2.5 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => setTierFilter('all')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-extrabold text-slate-200 hover:text-white transition-colors"
+                        >
+                          <ArrowLeft className="w-3.5 h-3.5" />
+                          All Tiers
+                        </button>
+                        <span className={`w-2.5 h-2.5 rounded-full ${focusedTier.accent.dot} animate-pulse`} />
+                        <h3 className={`text-xs sm:text-sm font-black uppercase tracking-widest ${focusedTier.accent.text}`}>
+                          {focusedTier.focusedSummaryTitle}
+                        </h3>
+                      </div>
+
+                      <div className="flex items-center gap-2 text-[11px] font-mono text-slate-300 flex-wrap">
+                        <span className={`px-2 py-0.5 rounded border ${focusedTier.accent.pill}`}>
+                          {focusedTier.shortLabel} • 2–3: <strong className="text-white">{focusedTier.totals.bracket2to3}</strong>
+                        </span>
+                        <span className={`px-2 py-0.5 rounded border ${focusedTier.accent.pill}`}>
+                          {focusedTier.shortLabel} • 4–6: <strong className="text-white">{focusedTier.totals.bracket4to6}</strong>
+                        </span>
+                        <span className={`px-2 py-0.5 rounded border ${focusedTier.accent.pill}`}>
+                          {focusedTier.shortLabel} • 7+: <strong className="text-white">{focusedTier.totals.bracket7plus}</strong>
+                        </span>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2 text-[11px] font-mono text-slate-300 flex-wrap">
-                      <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700">
-                        2–3: <strong className="text-white">{grandTotals.bracket2to3}</strong>
-                      </span>
-                      <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700">
-                        4–6: <strong className="text-white">{grandTotals.bracket4to6}</strong>
-                      </span>
-                      <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700">
-                        7+: <strong className="text-white">{grandTotals.bracket7plus}</strong>
-                      </span>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 pt-3.5">
+                      <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 text-center">
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 block">
+                          {focusedTier.shortLabel} Total Members
+                        </span>
+                        <span className="text-2xl font-black font-mono text-white mt-0.5 block">
+                          {focusedTier.totals.games}
+                        </span>
+                      </div>
+                      <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 text-center">
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 block">
+                          {focusedTier.shortLabel} Total Sessions
+                        </span>
+                        <span className="text-2xl font-black font-mono text-slate-100 mt-0.5 block">
+                          {focusedTier.totals.sessions}
+                        </span>
+                      </div>
+                      <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 text-center">
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider text-purple-300 block">
+                          {focusedTier.shortLabel} Complimentary
+                        </span>
+                        <span className="text-2xl font-black font-mono text-purple-200 mt-0.5 block">
+                          {String(focusedTier.totals.compl).padStart(2, '0')}
+                        </span>
+                      </div>
+                      <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 text-center">
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider text-sky-300 block">
+                          {focusedTier.shortLabel} Staff Games
+                        </span>
+                        <span className="text-2xl font-black font-mono text-sky-200 mt-0.5 block">
+                          {focusedTier.totals.staff}
+                        </span>
+                      </div>
+                      <div className={`col-span-2 sm:col-span-1 border ${focusedTier.accent.borderStrong} ${focusedTier.accent.bg} rounded-xl p-3 text-center`}>
+                        <span className={`text-[10px] font-extrabold uppercase tracking-wider block ${focusedTier.accent.text}`}>
+                          {focusedTier.shortLabel} Total Sale (₹)
+                        </span>
+                        <span className="text-xl sm:text-2xl font-black font-mono text-white mt-0.5 block">
+                          ₹{focusedTier.totals.sale.toLocaleString()}
+                        </span>
+                      </div>
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 pt-3.5">
-                    <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 text-center">
-                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 block">
-                        Total Members
-                      </span>
-                      <span className="text-2xl font-black font-mono text-white mt-0.5 block">
-                        {grandTotals.games}
-                      </span>
-                    </div>
-                    <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 text-center">
-                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 block">
-                        Total Sessions
-                      </span>
-                      <span className="text-2xl font-black font-mono text-slate-100 mt-0.5 block">
-                        {grandTotals.sessions}
-                      </span>
-                    </div>
-                    <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 text-center">
-                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-purple-300 block">
-                        Complimentary
-                      </span>
-                      <span className="text-2xl font-black font-mono text-purple-200 mt-0.5 block">
-                        {String(grandTotals.compl).padStart(2, '0')}
-                      </span>
-                    </div>
-                    <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 text-center">
-                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-sky-300 block">
-                        Staff Games
-                      </span>
-                      <span className="text-2xl font-black font-mono text-sky-200 mt-0.5 block">
-                        {grandTotals.staff}
-                      </span>
-                    </div>
-                    <div className="col-span-2 sm:col-span-1 bg-red-950/40 border border-red-500/40 rounded-xl p-3 text-center">
-                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-red-300 block">
-                        Total Sale (₹)
-                      </span>
-                      <span className="text-xl sm:text-2xl font-black font-mono text-red-200 mt-0.5 block">
-                        ₹{grandTotals.sale.toLocaleString()}
-                      </span>
-                    </div>
+                  <div className="flex flex-col items-center">
+                    <div className={`w-0.5 h-4 ${focusedTier.accent.line}`} />
+                    <ArrowDown className={`w-4 h-4 -mt-1 ${focusedTier.accent.arrow}`} />
                   </div>
                 </div>
 
-                {/* Downward Branching Arrows to the 3 Duration Tiers */}
-                <div className="w-full max-w-5xl flex flex-col items-center">
-                  <div className="w-0.5 h-5 bg-slate-700" />
-                  <div className="hidden md:block w-2/3 h-0.5 bg-slate-700" />
-                  <div className="w-full grid grid-cols-1 md:grid-cols-3 gap-3 md:gap-4">
-                    {tiersData.map((tier) => {
-                      const isFocused = tierFilter === tier.id;
-                      const isDimmed = tierFilter !== 'all' && !isFocused;
-                      return (
+                {/* Focused Tier Bracket Matrix Prominent on Top + Collapsible Room Split-Down */}
+                <section className={`rounded-2xl border ${focusedTier.accent.border} bg-slate-900/70 p-4 sm:p-5 space-y-5 shadow-lg`}>
+                  <BracketSplitMatrix tier={focusedTier} />
+                  <CollapsibleRoomCards
+                    tier={focusedTier}
+                    isExpanded={Boolean(expandedRoomSplits[focusedTier.id])}
+                    onToggle={() => toggleRoomSplit(focusedTier.id)}
+                  />
+                </section>
+              </div>
+            ) : (
+              /* ALL TIERS VIEW (30m -> 60m -> 75m) */
+              <>
+                {/* ROOT SUMMARY NODE */}
+                <div className="flex flex-col items-center">
+                  <div className="w-full max-w-4xl rounded-2xl border-2 border-red-500/50 bg-gradient-to-b from-slate-900 via-slate-900 to-red-950/20 p-4 sm:p-5 shadow-lg">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-800">
+                      <div className="flex items-center gap-2">
+                        <span className="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse" />
+                        <h3 className="text-xs sm:text-sm font-black uppercase tracking-widest text-red-300">
+                          ESCAPE TIME TOTAL MEMBERS &amp; SALES
+                        </h3>
+                      </div>
+                      <div className="flex items-center gap-2 text-[11px] font-mono text-slate-300 flex-wrap">
+                        <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700">
+                          2–3: <strong className="text-white">{grandTotals.bracket2to3}</strong>
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700">
+                          4–6: <strong className="text-white">{grandTotals.bracket4to6}</strong>
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700">
+                          7+: <strong className="text-white">{grandTotals.bracket7plus}</strong>
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 pt-3.5">
+                      <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 text-center">
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 block">
+                          Total Members
+                        </span>
+                        <span className="text-2xl font-black font-mono text-white mt-0.5 block">
+                          {grandTotals.games}
+                        </span>
+                      </div>
+                      <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 text-center">
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 block">
+                          Total Sessions
+                        </span>
+                        <span className="text-2xl font-black font-mono text-slate-100 mt-0.5 block">
+                          {grandTotals.sessions}
+                        </span>
+                      </div>
+                      <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 text-center">
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider text-purple-300 block">
+                          Complimentary
+                        </span>
+                        <span className="text-2xl font-black font-mono text-purple-200 mt-0.5 block">
+                          {String(grandTotals.compl).padStart(2, '0')}
+                        </span>
+                      </div>
+                      <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 text-center">
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider text-sky-300 block">
+                          Staff Games
+                        </span>
+                        <span className="text-2xl font-black font-mono text-sky-200 mt-0.5 block">
+                          {grandTotals.staff}
+                        </span>
+                      </div>
+                      <div className="col-span-2 sm:col-span-1 bg-red-950/40 border border-red-500/40 rounded-xl p-3 text-center">
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider text-red-300 block">
+                          Total Sale (₹)
+                        </span>
+                        <span className="text-xl sm:text-2xl font-black font-mono text-red-200 mt-0.5 block">
+                          ₹{grandTotals.sale.toLocaleString()}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Downward Branching Arrows to the 3 Duration Tiers */}
+                  <div className="w-full max-w-5xl flex flex-col items-center">
+                    <div className="w-0.5 h-5 bg-slate-700" />
+                    <div className="hidden md:block w-2/3 h-0.5 bg-slate-700" />
+                    <div className="w-full grid grid-cols-1 md:grid-cols-3 gap-3 md:gap-4">
+                      {tiersData.map((tier) => (
                         <div key={tier.id} className="flex flex-col items-center">
                           <div className="hidden md:flex flex-col items-center">
                             <div className="w-0.5 h-3 bg-slate-700" />
@@ -540,19 +874,15 @@ export const EscapeTimeSplitModal = ({
                           </div>
                           <button
                             type="button"
-                            onClick={() => setTierFilter(isFocused ? 'all' : tier.id)}
-                            className={`w-full text-left rounded-xl p-3.5 border transition-all ${
-                              isFocused
-                                ? `${tier.accent.borderStrong} ${tier.accent.bg} ring-2 ring-white/20`
-                                : `${tier.accent.border} bg-slate-900/90 hover:bg-slate-900`
-                            } ${isDimmed ? 'opacity-45 hover:opacity-85' : 'opacity-100'}`}
+                            onClick={() => setTierFilter(tier.id)}
+                            className={`w-full text-left rounded-xl p-3.5 border transition-all ${tier.accent.border} bg-slate-900/90 hover:bg-slate-900`}
                           >
                             <div className="flex items-center justify-between gap-2 mb-2">
                               <span className={`text-xs font-black tracking-wider uppercase ${tier.accent.text}`}>
                                 {tier.shortLabel.toUpperCase()} ({tier.rooms.length} {tier.rooms.length === 1 ? 'Room' : 'Rooms'})
                               </span>
                               <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${tier.accent.pill}`}>
-                                {isFocused ? 'Focused' : 'Click to focus'}
+                                Click to focus
                               </span>
                             </div>
                             <div className="grid grid-cols-3 gap-2 text-center bg-slate-950/70 rounded-lg p-2 border border-slate-800/80">
@@ -573,231 +903,76 @@ export const EscapeTimeSplitModal = ({
                             </div>
                           </button>
                         </div>
-                      );
-                    })}
+                      ))}
+                    </div>
                   </div>
                 </div>
-              </div>
 
-              {/* DURATION TIERS IN PROPER ORDER: 30m -> 60m -> 75m */}
-              <div className="space-y-6">
-                {visibleTiers.map((tier, tierIdx) => (
-                  <section
-                    key={tier.id}
-                    className={`rounded-2xl border ${tier.accent.border} bg-slate-900/70 overflow-hidden shadow-lg`}
-                  >
-                    {/* Tier Summary Banner */}
-                    <div className={`${tier.accent.headerBg} px-4 sm:px-5 py-4 border-b border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3`}>
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-black border ${tier.accent.activePill}`}>
-                            {tierFilter === 'all' ? `${tierIdx + 1}. ` : ''}{tier.badge}
-                          </span>
-                          <h3 className="text-sm sm:text-base font-black tracking-wide text-white">
-                            {tier.title}
-                          </h3>
-                        </div>
-                        <p className="text-xs text-slate-400 font-medium">
-                          Rooms: {tier.rooms.map((r) => `${r.name} (${r.duration})`).join(' • ')}
-                        </p>
-                      </div>
-
-                      <div className="grid grid-cols-5 gap-2 text-center">
-                        <div className="bg-slate-950/90 border border-slate-800 rounded-xl px-2.5 py-1.5">
-                          <span className="text-[10px] font-bold text-slate-400 uppercase block">Members</span>
-                          <span className="text-base sm:text-lg font-black font-mono text-white">{tier.totals.games}</span>
-                        </div>
-                        <div className="bg-slate-950/90 border border-slate-800 rounded-xl px-2.5 py-1.5">
-                          <span className="text-[10px] font-bold text-slate-400 uppercase block">Sessions</span>
-                          <span className="text-base sm:text-lg font-black font-mono text-slate-100">{tier.totals.sessions}</span>
-                        </div>
-                        <div className="bg-slate-950/90 border border-slate-800 rounded-xl px-2.5 py-1.5">
-                          <span className="text-[10px] font-bold text-purple-300 uppercase block">Compl</span>
-                          <span className="text-base sm:text-lg font-black font-mono text-purple-200">{tier.totals.compl}</span>
-                        </div>
-                        <div className="bg-slate-950/90 border border-slate-800 rounded-xl px-2.5 py-1.5">
-                          <span className="text-[10px] font-bold text-sky-300 uppercase block">Staff</span>
-                          <span className="text-base sm:text-lg font-black font-mono text-sky-200">{tier.totals.staff}</span>
-                        </div>
-                        <div className="bg-slate-950/90 border border-slate-800 rounded-xl px-2.5 py-1.5">
-                          <span className="text-[10px] font-bold text-slate-400 uppercase block">Sale (₹)</span>
-                          <span className={`text-sm sm:text-base font-black font-mono ${tier.accent.text}`}>
-                            ₹{tier.totals.sale.toLocaleString()}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="p-4 sm:p-5 space-y-5">
-                      {/* Bracket Split Matrix / Summary */}
-                      <div className="rounded-xl border border-slate-800 bg-slate-950/90 overflow-hidden">
-                        <div className="px-4 py-2.5 bg-slate-900/90 border-b border-slate-800 flex items-center justify-between gap-2 flex-wrap">
-                          <span className="text-xs font-black uppercase tracking-wider text-slate-200 flex items-center gap-1.5">
-                            <Users className={`w-3.5 h-3.5 ${tier.accent.arrow}`} />
-                            {tier.shortLabel} Bracket Split Matrix (Players by Category)
-                          </span>
-                          <span className="text-[11px] text-slate-400 font-semibold">
-                            Read across to get exact {tier.totalLabel} category totals
-                          </span>
+                {/* DURATION TIERS IN PROPER ORDER: 30m -> 60m -> 75m */}
+                <div className="space-y-6">
+                  {tiersData.map((tier, tierIdx) => (
+                    <section
+                      key={tier.id}
+                      className={`rounded-2xl border ${tier.accent.border} bg-slate-900/70 overflow-hidden shadow-lg`}
+                    >
+                      {/* Tier Summary Banner */}
+                      <div className={`${tier.accent.headerBg} px-4 sm:px-5 py-4 border-b border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3`}>
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-black border ${tier.accent.activePill}`}>
+                              {`${tierIdx + 1}. ${tier.badge}`}
+                            </span>
+                            <h3 className="text-sm sm:text-base font-black tracking-wide text-white">
+                              {tier.title}
+                            </h3>
+                          </div>
+                          <p className="text-xs text-slate-400 font-medium">
+                            Rooms: {tier.rooms.map((r) => `${r.name} (${r.duration})`).join(' • ')}
+                          </p>
                         </div>
 
-                        <div className="overflow-x-auto">
-                          <table className="w-full text-left border-collapse">
-                            <thead>
-                              <tr className="border-b border-slate-800 bg-slate-900/50 text-[11px] uppercase tracking-wider text-slate-400">
-                                <th className="py-2.5 px-3.5 font-extrabold">Player Bracket</th>
-                                {tier.rooms.map((room) => (
-                                  <th key={room.key} className="py-2.5 px-3 font-extrabold text-center">
-                                    {room.name} <span className="text-slate-500">({room.duration})</span>
-                                  </th>
-                                ))}
-                                <th className={`py-2.5 px-3.5 font-black text-center border-l border-slate-800 ${tier.accent.text}`}>
-                                  Total for {tier.totalLabel}
-                                </th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-800/80 text-sm">
-                              {[
-                                { label: '2–3 Players', field: 'bracket2to3', saleField: 'sale2to3', tag: '2–3' },
-                                { label: '4–6 Players', field: 'bracket4to6', saleField: 'sale4to6', tag: '4–6' },
-                                { label: '7+ Players', field: 'bracket7plus', saleField: 'sale7plus', tag: '7+' }
-                              ].map((row) => (
-                                <tr key={row.field} className="hover:bg-slate-900/50 transition-colors">
-                                  <td className="py-2.5 px-3.5 font-bold text-slate-200 whitespace-nowrap">
-                                    <span className="inline-flex items-center gap-2">
-                                      <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-xs font-mono font-black text-white">
-                                        {row.tag}
-                                      </span>
-                                      <span className="text-xs sm:text-sm text-slate-300">{row.label}</span>
-                                    </span>
-                                  </td>
-                                  {tier.rooms.map((room) => (
-                                    <td key={room.key} className="py-2.5 px-3 text-center font-mono">
-                                      <span className={`text-base font-black ${room[row.field] > 0 ? 'text-white' : 'text-slate-600'}`}>
-                                        {room[row.field]}
-                                      </span>
-                                      {room[row.saleField] > 0 && (
-                                        <span className="block text-[10px] text-slate-400">
-                                          ₹{room[row.saleField].toLocaleString()}
-                                        </span>
-                                      )}
-                                    </td>
-                                  ))}
-                                  <td className="py-2.5 px-3.5 text-center border-l border-slate-800 bg-slate-900/40">
-                                    <div className={`inline-flex flex-col items-center px-3 py-1 rounded-lg border font-mono ${tier.accent.totalCell}`}>
-                                      <span className="text-base sm:text-lg font-black leading-tight">
-                                        {tier.totals[row.field]}
-                                      </span>
-                                      <span className="text-[10px] font-bold opacity-85">
-                                        {row.tag} Total
-                                      </span>
-                                    </div>
-                                  </td>
-                                </tr>
-                              ))}
-                              <tr className="bg-slate-900/70 border-t border-slate-700 font-mono">
-                                <td className="py-2.5 px-3.5 text-xs font-black uppercase tracking-wider text-slate-300">
-                                  Total Members
-                                </td>
-                                {tier.rooms.map((room) => (
-                                  <td key={room.key} className="py-2.5 px-3 text-center text-sm font-black text-slate-200">
-                                    {room.games}
-                                  </td>
-                                ))}
-                                <td className={`py-2.5 px-3.5 text-center border-l border-slate-800 text-base font-black ${tier.accent.text}`}>
-                                  {tier.totals.games}
-                                </td>
-                              </tr>
-                            </tbody>
-                          </table>
+                        <div className="grid grid-cols-5 gap-2 text-center">
+                          <div className="bg-slate-950/90 border border-slate-800 rounded-xl px-2.5 py-1.5">
+                            <span className="text-[10px] font-bold text-slate-400 uppercase block">Members</span>
+                            <span className="text-base sm:text-lg font-black font-mono text-white">{tier.totals.games}</span>
+                          </div>
+                          <div className="bg-slate-950/90 border border-slate-800 rounded-xl px-2.5 py-1.5">
+                            <span className="text-[10px] font-bold text-slate-400 uppercase block">Sessions</span>
+                            <span className="text-base sm:text-lg font-black font-mono text-slate-100">{tier.totals.sessions}</span>
+                          </div>
+                          <div className="bg-slate-950/90 border border-slate-800 rounded-xl px-2.5 py-1.5">
+                            <span className="text-[10px] font-bold text-purple-300 uppercase block">Compl</span>
+                            <span className="text-base sm:text-lg font-black font-mono text-purple-200">{tier.totals.compl}</span>
+                          </div>
+                          <div className="bg-slate-950/90 border border-slate-800 rounded-xl px-2.5 py-1.5">
+                            <span className="text-[10px] font-bold text-sky-300 uppercase block">Staff</span>
+                            <span className="text-base sm:text-lg font-black font-mono text-sky-200">{tier.totals.staff}</span>
+                          </div>
+                          <div className="bg-slate-950/90 border border-slate-800 rounded-xl px-2.5 py-1.5">
+                            <span className="text-[10px] font-bold text-slate-400 uppercase block">Sale (₹)</span>
+                            <span className={`text-sm sm:text-base font-black font-mono ${tier.accent.text}`}>
+                              ₹{tier.totals.sale.toLocaleString()}
+                            </span>
+                          </div>
                         </div>
                       </div>
 
-                      {/* Branching Arrows from Tier -> Individual Room Cards */}
-                      <div className="flex flex-col items-center">
-                        <div className={`w-0.5 h-3 ${tier.accent.line}`} />
-                        {tier.rooms.length > 1 && (
-                          <div
-                            className={`hidden md:block h-0.5 ${tier.accent.line} ${
-                              tier.rooms.length === 3 ? 'w-2/3' : 'w-1/2'
-                            }`}
-                          />
-                        )}
-                        <div
-                          className={`w-full grid gap-4 ${
-                            tier.rooms.length === 3
-                              ? 'grid-cols-1 md:grid-cols-3'
-                              : tier.rooms.length === 2
-                                ? 'grid-cols-1 md:grid-cols-2'
-                                : 'grid-cols-1 max-w-xl mx-auto'
-                          }`}
-                        >
-                          {tier.rooms.map((room) => (
-                            <div key={room.key} className="flex flex-col items-center">
-                              <div className={`hidden md:block w-0.5 h-3 ${tier.accent.line}`} />
-                              <ArrowDown className={`w-4 h-4 -mt-1 mb-2 ${tier.accent.arrow}`} />
+                      <div className="p-4 sm:p-5 space-y-5">
+                        {/* Bracket Split Matrix right on top */}
+                        <BracketSplitMatrix tier={tier} />
 
-                              {/* Individual Room Card */}
-                              <div className={`w-full rounded-xl border ${tier.accent.border} bg-slate-950 p-4 space-y-3 shadow-md`}>
-                                <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-slate-800">
-                                  <div>
-                                    <div className="flex items-center gap-2 flex-wrap">
-                                      <h4 className="text-sm sm:text-base font-black text-white">
-                                        {room.name}
-                                      </h4>
-                                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${tier.accent.pill}`}>
-                                        {room.duration}
-                                      </span>
-                                    </div>
-                                  </div>
-                                  <span className={`font-mono font-black text-sm sm:text-base ${tier.accent.text}`}>
-                                    ₹{room.sale.toLocaleString()}
-                                  </span>
-                                </div>
-
-                                <div className="grid grid-cols-4 gap-2 text-center">
-                                  <div className="bg-slate-900 rounded-lg p-2 border border-slate-800">
-                                    <span className="text-[10px] font-bold text-slate-400 uppercase block">Sessions</span>
-                                    <span className="text-base font-black font-mono text-slate-100">{room.sessions}</span>
-                                  </div>
-                                  <div className="bg-slate-900 rounded-lg p-2 border border-slate-800">
-                                    <span className="text-[10px] font-bold text-slate-400 uppercase block">Members</span>
-                                    <span className="text-base font-black font-mono text-white">{room.games}</span>
-                                  </div>
-                                  <div className="bg-slate-900 rounded-lg p-2 border border-slate-800">
-                                    <span className="text-[10px] font-bold text-purple-300 uppercase block">Compl</span>
-                                    <span className="text-base font-black font-mono text-purple-200">{room.compl}</span>
-                                  </div>
-                                  <div className="bg-slate-900 rounded-lg p-2 border border-slate-800">
-                                    <span className="text-[10px] font-bold text-sky-300 uppercase block">Staff</span>
-                                    <span className="text-base font-black font-mono text-sky-200">{room.staff}</span>
-                                  </div>
-                                </div>
-
-                                <div className="grid grid-cols-3 gap-2 pt-1">
-                                  <div className="bg-slate-900/70 border border-slate-800 rounded-lg px-2.5 py-2 text-center">
-                                    <span className="text-[10px] font-bold text-slate-400 block">2–3 Players</span>
-                                    <span className="text-sm font-black font-mono text-white">{room.bracket2to3}</span>
-                                  </div>
-                                  <div className="bg-slate-900/70 border border-slate-800 rounded-lg px-2.5 py-2 text-center">
-                                    <span className="text-[10px] font-bold text-slate-400 block">4–6 Players</span>
-                                    <span className="text-sm font-black font-mono text-white">{room.bracket4to6}</span>
-                                  </div>
-                                  <div className="bg-slate-900/70 border border-slate-800 rounded-lg px-2.5 py-2 text-center">
-                                    <span className="text-[10px] font-bold text-slate-400 block">7+ Players</span>
-                                    <span className="text-sm font-black font-mono text-white">{room.bracket7plus}</span>
-                                  </div>
-                                </div>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
+                        {/* Collapsible Individual Room Split-Down */}
+                        <CollapsibleRoomCards
+                          tier={tier}
+                          isExpanded={Boolean(expandedRoomSplits[tier.id])}
+                          onToggle={() => toggleRoomSplit(tier.id)}
+                        />
                       </div>
-                    </div>
-                  </section>
-                ))}
-              </div>
-            </>
+                    </section>
+                  ))}
+                </div>
+              </>
+            )
           ) : (
             /* SHIFT SESSION TIMELINE TAB */
             <div className="space-y-4">
@@ -940,11 +1115,19 @@ export const EscapeTimeSplitModal = ({
 
         {/* Footer */}
         <div className="bg-slate-900/95 border-t border-slate-800 px-4 sm:px-6 py-3 flex items-center justify-between gap-3 shrink-0 text-xs text-slate-400">
-          <span>
-            Duration sequence: <strong className="text-cyan-300">30m</strong> →{' '}
-            <strong className="text-amber-300">60m</strong> →{' '}
-            <strong className="text-emerald-300">75m</strong>
-          </span>
+          {activeTab === 'hierarchy' && focusedTier ? (
+            <span>
+              Focused Tier:{' '}
+              <strong className={focusedTier.accent.text}>{focusedTier.shortLabel}</strong>{' '}
+              ({focusedTier.rooms.map((r) => r.name).join(' • ')})
+            </span>
+          ) : (
+            <span>
+              Duration sequence: <strong className="text-cyan-300">30m</strong> →{' '}
+              <strong className="text-amber-300">60m</strong> →{' '}
+              <strong className="text-emerald-300">75m</strong>
+            </span>
+          )}
           <button
             type="button"
             onClick={onClose}
