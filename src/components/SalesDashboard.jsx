@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { VENUES, PAYMENT_METHODS, OFFERS, REFERENCES, VENUE_DETAILS, getLocalDateString } from '../config/venueData';
 import { getGameCategoryLabel, getBookingCategory } from '../utils/pricingEngine';
 import { 
@@ -60,6 +60,35 @@ export const SalesDashboard = ({
   const [showFiltersPanel, setShowFiltersPanel] = useState(false);
 
   const tableRef = useRef(null);
+
+  const isFutureCustomDate = dateRangeMode === 'CUSTOM' && (() => {
+    const todayStr = getLocalDateString();
+    return Boolean((customStartDate && customStartDate > todayStr) || (customEndDate && customEndDate > todayStr));
+  })();
+
+  // 5-minute idle auto-return to Today when viewing future custom dates
+  useEffect(() => {
+    if (!isFutureCustomDate) return undefined;
+
+    let idleTimer = null;
+    const resetIdleTimer = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        setDateRangeMode('TODAY');
+        setCustomStartDate('');
+        setCustomEndDate('');
+      }, 5 * 60 * 1000);
+    };
+
+    const activityEvents = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll', 'click'];
+    activityEvents.forEach((evt) => window.addEventListener(evt, resetIdleTimer, { passive: true }));
+    resetIdleTimer();
+
+    return () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      activityEvents.forEach((evt) => window.removeEventListener(evt, resetIdleTimer));
+    };
+  }, [isFutureCustomDate]);
 
   // Dynamic list of games according to venueToggle
   const availableGames = useMemo(() => {
@@ -756,6 +785,12 @@ export const SalesDashboard = ({
               >
                 Clear Dates
               </button>
+            )}
+            {isFutureCustomDate && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-bold whitespace-nowrap">
+                <Clock className="w-3 h-3 text-amber-600 shrink-0" />
+                <span>Auto-returns to Today in 5m idle</span>
+              </span>
             )}
           </div>
         )}

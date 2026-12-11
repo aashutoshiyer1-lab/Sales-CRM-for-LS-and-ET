@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { VENUES, VENUE_DETAILS, getOperatingHours, getLocalDateString } from '../config/venueData';
 import { getGameCategoryLabel } from '../utils/pricingEngine';
 import { 
@@ -19,7 +19,9 @@ import {
   Grid,
   Camera,
   Lock,
-  Gamepad2
+  Gamepad2,
+  Eye,
+  EyeOff
 } from 'lucide-react';
 
 export const CalendarDashboard = ({ 
@@ -33,13 +35,70 @@ export const CalendarDashboard = ({
 }) => {
   const [selectedDate, setSelectedDate] = useState(() => getLocalDateString());
   const [gameFilter, setGameFilter] = useState('ALL');
+  const [showFullDaySlots, setShowFullDaySlots] = useState(false);
   const [, setRateOverrideTick] = useState(0);
+  const [nowState, setNowState] = useState(() => {
+    const now = new Date();
+    return {
+      todayStr: getLocalDateString(now),
+      nowMinutes: now.getHours() * 60 + now.getMinutes()
+    };
+  });
+  const idleTimerRef = useRef(null);
+
+  useEffect(() => {
+    const updateNow = () => {
+      const now = new Date();
+      setNowState({
+        todayStr: getLocalDateString(now),
+        nowMinutes: now.getHours() * 60 + now.getMinutes()
+      });
+    };
+    updateNow();
+    const interval = setInterval(updateNow, 60000);
+    return () => clearInterval(interval);
+  }, []);
 
   useEffect(() => {
     const handleOverrideUpdate = () => setRateOverrideTick(t => t + 1);
     window.addEventListener('crm_price_override_updated', handleOverrideUpdate);
     return () => window.removeEventListener('crm_price_override_updated', handleOverrideUpdate);
   }, []);
+
+  const { todayStr, nowMinutes } = nowState;
+  const isFutureDate = Boolean(selectedDate && selectedDate > todayStr);
+
+  // 5-minute idle auto-return to Today whenever a future date is left open
+  useEffect(() => {
+    if (!isFutureDate) {
+      if (idleTimerRef.current) {
+        clearTimeout(idleTimerRef.current);
+        idleTimerRef.current = null;
+      }
+      return undefined;
+    }
+
+    const resetIdleTimer = () => {
+      if (idleTimerRef.current) {
+        clearTimeout(idleTimerRef.current);
+      }
+      idleTimerRef.current = setTimeout(() => {
+        setSelectedDate(getLocalDateString());
+      }, 5 * 60 * 1000);
+    };
+
+    const activityEvents = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll', 'click'];
+    activityEvents.forEach((evt) => window.addEventListener(evt, resetIdleTimer, { passive: true }));
+    resetIdleTimer();
+
+    return () => {
+      activityEvents.forEach((evt) => window.removeEventListener(evt, resetIdleTimer));
+      if (idleTimerRef.current) {
+        clearTimeout(idleTimerRef.current);
+        idleTimerRef.current = null;
+      }
+    };
+  }, [isFutureDate]);
 
   const currentVenueDetails = VENUE_DETAILS[activeVenue];
   const isEscapeTime = activeVenue === VENUES.ESCAPE_TIME;
@@ -140,7 +199,24 @@ export const CalendarDashboard = ({
     return map;
   }, [activeBookings]);
 
-  const todayStr = useMemo(() => getLocalDateString(), []);
+  const pastEmptySlotsCount = useMemo(() => {
+    if (selectedDate !== todayStr) return 0;
+    return timeSlots.filter(
+      (slot) =>
+        (slotBookingsMap[slot.timeStr] || []).length === 0 &&
+        slot.minutes < nowMinutes - 30
+    ).length;
+  }, [selectedDate, todayStr, timeSlots, slotBookingsMap, nowMinutes]);
+
+  const visibleTimeSlots = useMemo(() => {
+    if (selectedDate !== todayStr || showFullDaySlots) {
+      return timeSlots;
+    }
+    return timeSlots.filter((slot) => {
+      const hasBookings = (slotBookingsMap[slot.timeStr] || []).length > 0;
+      return hasBookings || slot.minutes >= nowMinutes - 30;
+    });
+  }, [selectedDate, todayStr, showFullDaySlots, timeSlots, slotBookingsMap, nowMinutes]);
 
   // List pending games strictly for the SELECTED DATE and CURRENT VENUE (never other dates or other venues)
   const currentPendingBookings = useMemo(() => {
@@ -265,46 +341,55 @@ export const CalendarDashboard = ({
       <div className="flex flex-col lg:flex-row items-center justify-between gap-3 sm:gap-4">
         
         {/* Date Selector */}
-        <div className="flex items-center justify-between gap-1 sm:gap-2 bg-white p-2 sm:p-2.5 rounded-2xl border border-slate-200 shadow-sm w-full lg:w-auto">
-          <button
-            onClick={handlePrevDay}
-            className="p-2 sm:p-2.5 rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-all shrink-0"
-            title="Previous Day"
-          >
-            <ChevronLeft className="w-4 h-4 sm:w-5 sm:h-5" />
-          </button>
-          
-          <div 
-            onClick={(e) => {
-              const inp = e.currentTarget.querySelector('input[type="date"]');
-              try { inp?.showPicker(); } catch (_) {}
-            }}
-            className="flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-1.5 sm:py-2 bg-slate-50 hover:bg-slate-100 rounded-xl border border-slate-300 hover:border-cyan-500 transition-all cursor-pointer flex-1 sm:flex-none justify-center shadow-2xs"
-          >
-            <CalendarIcon className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-cyan-600 shrink-0" />
-            <input
-              type="date"
-              value={selectedDate}
-              onClick={(e) => { try { e.target.showPicker(); } catch (_) {} }}
-              onChange={(e) => setSelectedDate(e.target.value)}
-              className="bg-transparent text-xs sm:text-sm font-mono font-bold text-slate-900 focus:outline-none cursor-pointer text-center"
-            />
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full lg:w-auto">
+          <div className="flex items-center justify-between gap-1 sm:gap-2 bg-white p-2 sm:p-2.5 rounded-2xl border border-slate-200 shadow-sm w-full lg:w-auto">
+            <button
+              onClick={handlePrevDay}
+              className="p-2 sm:p-2.5 rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-all shrink-0"
+              title="Previous Day"
+            >
+              <ChevronLeft className="w-4 h-4 sm:w-5 sm:h-5" />
+            </button>
+            
+            <div 
+              onClick={(e) => {
+                const inp = e.currentTarget.querySelector('input[type="date"]');
+                try { inp?.showPicker(); } catch (_) {}
+              }}
+              className="flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-1.5 sm:py-2 bg-slate-50 hover:bg-slate-100 rounded-xl border border-slate-300 hover:border-cyan-500 transition-all cursor-pointer flex-1 sm:flex-none justify-center shadow-2xs"
+            >
+              <CalendarIcon className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-cyan-600 shrink-0" />
+              <input
+                type="date"
+                value={selectedDate}
+                onClick={(e) => { try { e.target.showPicker(); } catch (_) {} }}
+                onChange={(e) => setSelectedDate(e.target.value)}
+                className="bg-transparent text-xs sm:text-sm font-mono font-bold text-slate-900 focus:outline-none cursor-pointer text-center"
+              />
+            </div>
+
+            <button
+              onClick={handleToday}
+              className="px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl text-xs font-bold bg-slate-100 text-slate-700 hover:text-slate-900 hover:bg-slate-200 transition-all shrink-0"
+            >
+              Today
+            </button>
+
+            <button
+              onClick={handleNextDay}
+              className="p-2 sm:p-2.5 rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-all shrink-0"
+              title="Next Day"
+            >
+              <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5" />
+            </button>
           </div>
 
-          <button
-            onClick={handleToday}
-            className="px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl text-xs font-bold bg-slate-100 text-slate-700 hover:text-slate-900 hover:bg-slate-200 transition-all shrink-0"
-          >
-            Today
-          </button>
-
-          <button
-            onClick={handleNextDay}
-            className="p-2 sm:p-2.5 rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-all shrink-0"
-            title="Next Day"
-          >
-            <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5" />
-          </button>
+          {isFutureDate && (
+            <span className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-800 text-[11px] font-bold shadow-2xs whitespace-nowrap">
+              <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+              Auto-returns to Today in 5m idle
+            </span>
+          )}
         </div>
 
         {/* Pending Games Quick Jump Dropdown - Filtered strictly for the selected date & active venue */}
@@ -365,10 +450,39 @@ export const CalendarDashboard = ({
       <div className="space-y-4">
         
         {/* Section Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between px-2 gap-1">
-          <div className="flex items-center gap-2 text-sm sm:text-base font-extrabold text-slate-900">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between px-2 gap-2">
+          <div className="flex items-center gap-2.5 flex-wrap text-sm sm:text-base font-extrabold text-slate-900">
             <Grid className="w-4 h-4 sm:w-5 sm:h-5 text-cyan-600" />
-            <span>Time Slots Schedule Grid ({timeSlots.length} Slots)</span>
+            <span>
+              Time Slots Schedule Grid (
+              {selectedDate === todayStr && !showFullDaySlots && pastEmptySlotsCount > 0
+                ? `${visibleTimeSlots.length} of ${timeSlots.length} Slots`
+                : `${visibleTimeSlots.length} Slots`}
+              )
+            </span>
+            {selectedDate === todayStr && pastEmptySlotsCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowFullDaySlots((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-bold border transition-all ${
+                  showFullDaySlots
+                    ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                    : 'bg-white text-cyan-700 border-cyan-300 hover:bg-cyan-50 shadow-2xs'
+                }`}
+              >
+                {showFullDaySlots ? (
+                  <>
+                    <EyeOff className="w-3.5 h-3.5" />
+                    Hide Past Empty
+                  </>
+                ) : (
+                  <>
+                    <Eye className="w-3.5 h-3.5" />
+                    Show All Day ({pastEmptySlotsCount} hidden)
+                  </>
+                )}
+              </button>
+            )}
           </div>
           <span className="text-[11px] sm:text-sm text-slate-500 font-mono font-medium">
             Click available slot or + Book to add game
@@ -377,7 +491,7 @@ export const CalendarDashboard = ({
 
         {/* Multi-Column Side-by-Side Grid Layout - Scaled up for maximum visibility */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-3 sm:gap-6">
-          {timeSlots.map((slot) => {
+          {visibleTimeSlots.map((slot) => {
             const slotBookings = slotBookingsMap[slot.timeStr] || [];
             const isTopHour = slot.timeStr.endsWith(':00');
 

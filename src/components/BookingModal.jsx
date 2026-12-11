@@ -31,6 +31,24 @@ const getCurrentLocalMinutes = () => {
   return now.getHours() * 60 + now.getMinutes();
 };
 
+const normalizePhoneDigits = (val) => {
+  if (!val) return '';
+  const digits = String(val).replace(/\D/g, '');
+  return digits.length > 10 ? digits.slice(-10) : digits;
+};
+
+const extractPhoneQueryDigits = (val) => {
+  if (!val) return '';
+  const trimmed = String(val).trim();
+  const digits = trimmed.replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length > 10) return digits.slice(-10);
+  if (trimmed.startsWith('+91') && digits.startsWith('91')) {
+    return digits.slice(2);
+  }
+  return digits;
+};
+
 const buildTimeSlotOptions = (targetDate) => {
   const hours = getOperatingHours(targetDate);
   const slots = [];
@@ -97,8 +115,11 @@ export const BookingModal = ({
   const [isPendingBooking, setIsPendingBooking] = useState(false);
   const [autoFilledFromToday, setAutoFilledFromToday] = useState(false);
   const [isNameDropdownOpen, setIsNameDropdownOpen] = useState(false);
+  const [isPhoneDropdownOpen, setIsPhoneDropdownOpen] = useState(false);
   const lastAutoMatchKeyRef = useRef(null);
+  const prevInputsRef = useRef({ name: '', phoneDigits: '', date: '' });
   const skipNextAutoAdaptRef = useRef(false);
+  const skipNextAutoMatchRef = useRef(false);
 
   const [payments, setPayments] = useState({
     Cash: '',
@@ -142,16 +163,26 @@ export const BookingModal = ({
   useEffect(() => {
     if (!isOpen) {
       lastAutoMatchKeyRef.current = null;
+      prevInputsRef.current = { name: '', phoneDigits: '', date: '' };
       skipNextAutoAdaptRef.current = false;
+      skipNextAutoMatchRef.current = false;
+      setCustomerName('');
+      setPhone('');
+      setEmail('');
+      setPaxCount('');
       setAutoFilledFromToday(false);
       setIsNameDropdownOpen(false);
+      setIsPhoneDropdownOpen(false);
       return;
     }
 
     lastAutoMatchKeyRef.current = null;
+    prevInputsRef.current = { name: '', phoneDigits: '', date: '' };
     skipNextAutoAdaptRef.current = true;
+    skipNextAutoMatchRef.current = true;
     setAutoFilledFromToday(false);
     setIsNameDropdownOpen(false);
+    setIsPhoneDropdownOpen(false);
 
     if (editingBooking) {
       setCustomerName((editingBooking.customerName || '').toUpperCase());
@@ -276,9 +307,11 @@ export const BookingModal = ({
     for (const b of sortedDayBookings) {
       const normalizedName = b.customerName.trim().toUpperCase();
       if (!seen.has(normalizedName)) {
+        const cleanPhone = (b.phone || '').trim();
         seen.set(normalizedName, {
           name: normalizedName,
-          phone: (b.phone || '').trim(),
+          phone: cleanPhone,
+          phoneDigits: normalizePhoneDigits(cleanPhone),
           paxCount: b.paxCount !== undefined && b.paxCount !== null && b.paxCount !== '' ? String(b.paxCount) : '',
           email: (b.email || '').trim(),
           gameName: b.gameName || '',
@@ -289,58 +322,122 @@ export const BookingModal = ({
     return Array.from(seen.values());
   }, [bookings, date]);
 
-  const matchingCustomerSuggestions = useMemo(() => {
+  const matchingNameSuggestions = useMemo(() => {
     if (editingBooking) return [];
     const query = customerName.trim().toUpperCase();
     if (!query) return [];
-    const matches = sameDayCustomers.filter((c) => c.name.includes(query));
+    const queryDigits = extractPhoneQueryDigits(customerName);
+    const matches = sameDayCustomers.filter((c) => (
+      c.name.includes(query) ||
+      (queryDigits.length >= 3 && c.phoneDigits && c.phoneDigits.includes(queryDigits))
+    ));
     if (matches.length === 1 && matches[0].name === query) {
       return [];
     }
     return matches;
   }, [sameDayCustomers, customerName, editingBooking]);
 
-  // Auto-populate phone, paxCount, and empty email when customerName exactly matches a same-day booking
-  useEffect(() => {
-    if (!isOpen || editingBooking) return;
+  const matchingPhoneSuggestions = useMemo(() => {
+    if (editingBooking) return [];
+    if (phone.trim().length < 3) return [];
+    const queryDigits = extractPhoneQueryDigits(phone);
+    if (queryDigits.length < 3) return [];
+    const matches = sameDayCustomers.filter((c) => c.phoneDigits && c.phoneDigits.includes(queryDigits));
+    if (
+      matches.length === 1 &&
+      queryDigits.length === 10 &&
+      matches[0].phoneDigits === queryDigits &&
+      customerName.trim().toUpperCase() === matches[0].name
+    ) {
+      return [];
+    }
+    return matches;
+  }, [sameDayCustomers, phone, customerName, editingBooking]);
 
-    const normalizedInput = customerName.trim().toUpperCase();
+  // Auto-populate matching same-day booking details on exact name or 10-digit phone match
+  useEffect(() => {
+    const shouldSkip = skipNextAutoMatchRef.current;
+    skipNextAutoMatchRef.current = false;
+    if (!isOpen || editingBooking || shouldSkip) return;
+
+    const normalizedName = customerName.trim().toUpperCase();
+    const phoneQueryDigits = extractPhoneQueryDigits(phone);
     const normalizedDate = normalizeDateString(date);
 
-    if (!normalizedInput) {
-      lastAutoMatchKeyRef.current = null;
-      setAutoFilledFromToday(false);
-      return;
+    const prev = prevInputsRef.current;
+    const nameChanged = normalizedName !== prev.name;
+    const phoneChanged = phoneQueryDigits !== prev.phoneDigits;
+    const dateChanged = normalizedDate !== prev.date;
+    prevInputsRef.current = { name: normalizedName, phoneDigits: phoneQueryDigits, date: normalizedDate };
+
+    if (nameChanged || dateChanged) {
+      if (!normalizedName && !phoneChanged) {
+        lastAutoMatchKeyRef.current = null;
+        setAutoFilledFromToday(false);
+        return;
+      }
+
+      const exactNameMatch = normalizedName
+        ? sameDayCustomers.find((c) => c.name === normalizedName)
+        : null;
+
+      if (exactNameMatch) {
+        const matchKey = `${normalizedDate}::${exactNameMatch.name}`;
+        if (lastAutoMatchKeyRef.current !== matchKey) {
+          lastAutoMatchKeyRef.current = matchKey;
+          if (exactNameMatch.phone) {
+            setPhone(exactNameMatch.phone);
+          }
+          if (exactNameMatch.paxCount) {
+            setPaxCount(exactNameMatch.paxCount);
+          }
+          if (exactNameMatch.email) {
+            setEmail((curr) => (curr && curr.trim() ? curr : exactNameMatch.email));
+          }
+          setAutoFilledFromToday(true);
+        }
+        return;
+      }
+
+      if (nameChanged && !phoneChanged) {
+        lastAutoMatchKeyRef.current = null;
+        setAutoFilledFromToday(false);
+      }
     }
 
-    const exactMatch = sameDayCustomers.find((c) => c.name === normalizedInput);
-    if (!exactMatch) {
-      lastAutoMatchKeyRef.current = null;
-      setAutoFilledFromToday(false);
-      return;
+    if (phoneChanged || dateChanged) {
+      if (phoneQueryDigits.length === 10) {
+        const exactPhoneMatch = sameDayCustomers.find((c) => c.phoneDigits === phoneQueryDigits);
+        if (exactPhoneMatch && (!normalizedName || normalizedName === exactPhoneMatch.name)) {
+          const matchKey = `${normalizedDate}::${exactPhoneMatch.name}`;
+          if (lastAutoMatchKeyRef.current !== matchKey) {
+            lastAutoMatchKeyRef.current = matchKey;
+            setCustomerName(exactPhoneMatch.name);
+            if (exactPhoneMatch.paxCount) {
+              setPaxCount(exactPhoneMatch.paxCount);
+            }
+            if (exactPhoneMatch.email) {
+              setEmail((curr) => (curr && curr.trim() ? curr : exactPhoneMatch.email));
+            }
+            setAutoFilledFromToday(true);
+            setIsPhoneDropdownOpen(false);
+          }
+        }
+      } else if (phoneChanged && !normalizedName) {
+        lastAutoMatchKeyRef.current = null;
+        setAutoFilledFromToday(false);
+      }
     }
-
-    const matchKey = `${normalizedDate}::${exactMatch.name}`;
-    if (lastAutoMatchKeyRef.current === matchKey) {
-      return;
-    }
-
-    lastAutoMatchKeyRef.current = matchKey;
-    if (exactMatch.phone) {
-      setPhone(exactMatch.phone);
-    }
-    if (exactMatch.paxCount) {
-      setPaxCount(exactMatch.paxCount);
-    }
-    if (exactMatch.email) {
-      setEmail((prev) => (prev && prev.trim() ? prev : exactMatch.email));
-    }
-    setAutoFilledFromToday(true);
-  }, [isOpen, editingBooking, customerName, date, sameDayCustomers]);
+  }, [isOpen, editingBooking, customerName, phone, date, sameDayCustomers]);
 
   const handleSelectCustomerSuggestion = (suggestion) => {
     const normalizedDate = normalizeDateString(date);
     lastAutoMatchKeyRef.current = `${normalizedDate}::${suggestion.name}`;
+    prevInputsRef.current = {
+      name: suggestion.name,
+      phoneDigits: suggestion.phoneDigits || extractPhoneQueryDigits(phone),
+      date: normalizedDate
+    };
     setCustomerName(suggestion.name);
     if (suggestion.phone) {
       setPhone(suggestion.phone);
@@ -349,10 +446,11 @@ export const BookingModal = ({
       setPaxCount(suggestion.paxCount);
     }
     if (suggestion.email) {
-      setEmail((prev) => (prev && prev.trim() ? prev : suggestion.email));
+      setEmail((curr) => (curr && curr.trim() ? curr : suggestion.email));
     }
     setAutoFilledFromToday(true);
     setIsNameDropdownOpen(false);
+    setIsPhoneDropdownOpen(false);
   };
 
   const [, setRateOverrideTick] = useState(0);
@@ -624,7 +722,7 @@ export const BookingModal = ({
                   placeholder="FULL CUSTOMER NAME"
                   value={customerName}
                   onFocus={() => {
-                    if (!editingBooking && customerName.trim()) {
+                    if (!editingBooking && customerName.trim().length > 0) {
                       setIsNameDropdownOpen(true);
                     }
                   }}
@@ -635,20 +733,21 @@ export const BookingModal = ({
                     if (e.key === 'Escape') setIsNameDropdownOpen(false);
                   }}
                   onChange={(e) => {
-                    setCustomerName(e.target.value.toUpperCase());
+                    const nextVal = e.target.value.toUpperCase();
+                    setCustomerName(nextVal);
                     if (!editingBooking) {
-                      setIsNameDropdownOpen(true);
+                      setIsNameDropdownOpen(nextVal.trim().length > 0);
                     }
                   }}
                   className="w-full pl-10 pr-3 py-2.5 rounded-xl bg-white border border-slate-300 text-sm text-slate-900 placeholder-slate-400 focus:border-cyan-600 focus:ring-2 focus:ring-cyan-100 focus:outline-none font-semibold shadow-sm uppercase"
                 />
 
-                {!editingBooking && isNameDropdownOpen && matchingCustomerSuggestions.length > 0 && (
+                {!editingBooking && isNameDropdownOpen && matchingNameSuggestions.length > 0 && (
                   <div className="absolute left-0 right-0 top-full mt-1 z-30 bg-white border border-slate-300 rounded-xl shadow-xl max-h-48 overflow-y-auto divide-y divide-slate-100">
                     <div className="px-3 py-1.5 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                      Today&apos;s Customers ({matchingCustomerSuggestions.length})
+                      Matching Same-Day Entry ({matchingNameSuggestions.length})
                     </div>
-                    {matchingCustomerSuggestions.map((s) => (
+                    {matchingNameSuggestions.map((s) => (
                       <button
                         key={s.name}
                         type="button"
@@ -677,7 +776,7 @@ export const BookingModal = ({
               {!editingBooking && autoFilledFromToday && (
                 <div className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-300 text-[11px] font-bold text-emerald-800 shadow-2xs">
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                  <span>Auto-filled phone &amp; group size from today&apos;s booking</span>
+                  <span>Auto-filled matching details from today&apos;s booking</span>
                 </div>
               )}
             </div>
@@ -695,9 +794,56 @@ export const BookingModal = ({
                   autoComplete="off"
                   placeholder="+91 Mobile number"
                   value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
+                  onFocus={() => {
+                    if (!editingBooking && phone.trim().length >= 3) {
+                      setIsPhoneDropdownOpen(true);
+                    }
+                  }}
+                  onBlur={() => {
+                    setTimeout(() => setIsPhoneDropdownOpen(false), 150);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') setIsPhoneDropdownOpen(false);
+                  }}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setPhone(nextVal);
+                    if (!editingBooking) {
+                      setIsPhoneDropdownOpen(nextVal.trim().length >= 3);
+                    }
+                  }}
                   className="w-full pl-10 pr-3 py-2.5 rounded-xl bg-white border border-slate-300 text-sm text-slate-900 placeholder-slate-400 focus:border-cyan-600 focus:ring-2 focus:ring-cyan-100 focus:outline-none font-mono font-bold shadow-sm"
                 />
+
+                {!editingBooking && isPhoneDropdownOpen && matchingPhoneSuggestions.length > 0 && (
+                  <div className="absolute left-0 right-0 top-full mt-1 z-30 bg-white border border-slate-300 rounded-xl shadow-xl max-h-48 overflow-y-auto divide-y divide-slate-100">
+                    <div className="px-3 py-1.5 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                      Matching Same-Day Entry ({matchingPhoneSuggestions.length})
+                    </div>
+                    {matchingPhoneSuggestions.map((s) => (
+                      <button
+                        key={s.name}
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => handleSelectCustomerSuggestion(s)}
+                        className="w-full px-3 py-2 text-left hover:bg-cyan-50 transition-colors flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-extrabold text-slate-900 truncate">{s.name}</div>
+                          {s.gameName && (
+                            <div className="text-[10px] text-slate-500 truncate">
+                              {s.gameName}{s.timeSlot ? ` • ${s.timeSlot}` : ''}
+                            </div>
+                          )}
+                        </div>
+                        <div className="text-right shrink-0 font-mono text-[11px] font-bold text-cyan-800">
+                          {s.phone && <div>{s.phone}</div>}
+                          {s.paxCount && <div className="text-[10px] text-slate-600">{s.paxCount} Pax</div>}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
 

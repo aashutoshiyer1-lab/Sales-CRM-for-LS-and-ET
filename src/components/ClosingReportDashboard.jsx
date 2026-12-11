@@ -152,6 +152,33 @@ export const ClosingReportDashboard = ({
     setCustomReportText('');
   };
 
+  const isFutureShiftDate = shiftDate > getInitialShiftDate();
+
+  // 5-minute idle auto-return to Today when viewing a future shift date
+  useEffect(() => {
+    if (!isFutureShiftDate) return undefined;
+
+    let idleTimer = null;
+    const resetIdleTimer = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        const today = getInitialShiftDate();
+        setShiftDate(today);
+        setIsManualEditMode(false);
+        setCustomReportText('');
+      }, 5 * 60 * 1000);
+    };
+
+    const activityEvents = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll', 'click'];
+    activityEvents.forEach((evt) => window.addEventListener(evt, resetIdleTimer, { passive: true }));
+    resetIdleTimer();
+
+    return () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      activityEvents.forEach((evt) => window.removeEventListener(evt, resetIdleTimer));
+    };
+  }, [isFutureShiftDate]);
+
   const initialCached = useMemo(() => getCachedClosingReport(initialDate), [initialDate]);
 
   const [selectedStaffOption, setSelectedStaffOption] = useState(() => {
@@ -225,16 +252,18 @@ export const ClosingReportDashboard = ({
   const [deletingNoteItem, setDeletingNoteItem] = useState(null);
   const [notesFilterTab, setNotesFilterTab] = useState('all');
 
-  // Cash excess prompt modal state when copying report with non-round cash
+  // Pre-copy confirmation & cash excess prompt modal state
   const [excessPromptModal, setExcessPromptModal] = useState({
     isOpen: false,
-    step: 'ask',
+    step: 'staff_only', // 'staff_only' | 'ask' | 'input'
     needsLaser: false,
     needsEscape: false,
     laserCash: 0,
     escapeCash: 0,
     laserInput: '',
-    escapeInput: ''
+    escapeInput: '',
+    staffOptionInput: 'AASHUTOSH',
+    customStaffInput: ''
   });
 
   // Ref to hold current state snapshot for debounced RTDB persistence
@@ -1060,7 +1089,7 @@ export const ClosingReportDashboard = ({
   }, [allDiscountNotes, notes]);
 
   // Construct Dynamic WhatsApp Closing Report Text
-  const buildWhatsAppReport = useCallback((excessOverride) => {
+  const buildWhatsAppReport = useCallback((excessOverride, staffNameOverride) => {
     const activeExcess = excessOverride || excessAmounts;
     const formattedDate = formatDateDDMMYYYY(shiftDate);
 
@@ -1095,7 +1124,7 @@ export const ClosingReportDashboard = ({
 
     const laserExcessVal = formatExcessValue(activeExcess.laser);
     const escapeExcessVal = formatExcessValue(activeExcess.escape !== undefined ? activeExcess.escape : (activeExcess.lab || ''));
-    const staffNameUpper = (staffName || 'AASHUTOSH').trim().toUpperCase();
+    const staffNameUpper = (staffNameOverride || staffName || 'AASHUTOSH').trim().toUpperCase();
 
     return `*${formattedDate}*
 
@@ -1194,6 +1223,18 @@ ${worldWarBunkerNotesText}
     setTimeout(() => setCopiedReport(false), 2500);
   };
 
+  const resolveDraftStaffName = (opt, custom) => {
+    const raw = opt === 'custom' ? custom : opt;
+    return (raw || 'AASHUTOSH').trim().toUpperCase();
+  };
+
+  const updateManualStaffSignature = (text, nextStaffUpper) => {
+    if (/(\*Overall sale\*:-.*?\n\s*)\*[^*\n]+\*\s*$/.test(text)) {
+      return text.replace(/(\*Overall sale\*:-.*?\n\s*)\*[^*\n]+\*\s*$/, `$1*${nextStaffUpper}*`);
+    }
+    return text.replace(/(\n\s*)\*[^*\n]+\*\s*$/, `$1*${nextStaffUpper}*`);
+  };
+
   const handleCopyReport = () => {
     const laserCash = Number(laserPaymentBreakdown?.Cash) || 0;
     const escapeCash = Number(escapePaymentBreakdown?.Cash) || 0;
@@ -1201,64 +1242,88 @@ ${worldWarBunkerNotesText}
 
     const needsLaserExcessCheck = laserCash > 0 && !isCashRoundFigure(laserCash) && !hasExcessEntered(excessAmounts.laser);
     const needsEscapeExcessCheck = escapeCash > 0 && !isCashRoundFigure(escapeCash) && !hasExcessEntered(effectiveEscapeExcess);
-
-    if (!needsLaserExcessCheck && !needsEscapeExcessCheck) {
-      copyReportToClipboard(activeReportText);
-      return;
-    }
+    const needsExcess = needsLaserExcessCheck || needsEscapeExcessCheck;
 
     setExcessPromptModal({
       isOpen: true,
-      step: 'ask',
+      step: needsExcess ? 'ask' : 'staff_only',
       needsLaser: needsLaserExcessCheck,
       needsEscape: needsEscapeExcessCheck,
       laserCash,
       escapeCash,
       laserInput: '',
-      escapeInput: ''
+      escapeInput: '',
+      staffOptionInput: selectedStaffOption,
+      customStaffInput: customStaffName
     });
   };
 
-  const handleLeaveExcessAndCopy = () => {
-    copyReportToClipboard(activeReportText);
-    setExcessPromptModal(prev => ({ ...prev, isOpen: false }));
-  };
+  const applyStaffAndCopy = ({ includeExcess = false } = {}) => {
+    const nextStaffOption = excessPromptModal.staffOptionInput;
+    const nextCustomStaff = nextStaffOption === 'custom'
+      ? (excessPromptModal.customStaffInput || '').toUpperCase()
+      : excessPromptModal.customStaffInput;
+    const confirmedStaffUpper = resolveDraftStaffName(nextStaffOption, nextCustomStaff);
 
-  const handleSaveExcessAndCopy = () => {
-    const nextExcess = {
-      ...excessAmounts,
-      ...(excessPromptModal.needsLaser ? { laser: excessPromptModal.laserInput.trim() } : {}),
-      ...(excessPromptModal.needsEscape ? { escape: excessPromptModal.escapeInput.trim() } : {})
-    };
+    setSelectedStaffOption(nextStaffOption);
+    setCustomStaffName(nextCustomStaff);
 
-    setExcessAmounts(nextExcess);
+    const nextExcess = includeExcess
+      ? {
+          ...excessAmounts,
+          ...(excessPromptModal.needsLaser ? { laser: excessPromptModal.laserInput.trim() } : {}),
+          ...(excessPromptModal.needsEscape ? { escape: excessPromptModal.escapeInput.trim() } : {})
+        }
+      : excessAmounts;
+
+    if (includeExcess) {
+      setExcessAmounts(nextExcess);
+    }
 
     let updatedText;
     if (!isManualEditMode) {
-      persistUpdates({ excessAmounts: nextExcess });
-      updatedText = buildWhatsAppReport(nextExcess);
+      persistUpdates({
+        selectedStaffOption: nextStaffOption,
+        customStaffName: nextCustomStaff,
+        ...(includeExcess ? { excessAmounts: nextExcess } : {})
+      });
+      updatedText = buildWhatsAppReport(nextExcess, confirmedStaffUpper);
     } else {
       updatedText = customReportText;
-      if (excessPromptModal.needsLaser) {
+      if (includeExcess && excessPromptModal.needsLaser) {
         const laserFormatted = formatExcessValue(nextExcess.laser);
         updatedText = updatedText.replace(
           /(\*LASER SHOOTER SALES\*[\s\S]*?Excess:-\s*\*).*?(\*)/,
           `$1${laserFormatted}$2`
         );
       }
-      if (excessPromptModal.needsEscape) {
+      if (includeExcess && excessPromptModal.needsEscape) {
         const escapeFormatted = formatExcessValue(nextExcess.escape);
         updatedText = updatedText.replace(
           /(\*ESCAPE TIME SALES\*[\s\S]*?Excess:-\s*\*).*?(\*)/,
           `$1${escapeFormatted}$2`
         );
       }
+      updatedText = updateManualStaffSignature(updatedText, confirmedStaffUpper);
       setCustomReportText(updatedText);
-      persistUpdates({ excessAmounts: nextExcess, customReportText: updatedText });
+      persistUpdates({
+        selectedStaffOption: nextStaffOption,
+        customStaffName: nextCustomStaff,
+        ...(includeExcess ? { excessAmounts: nextExcess } : {}),
+        customReportText: updatedText
+      });
     }
 
     copyReportToClipboard(updatedText);
     setExcessPromptModal(prev => ({ ...prev, isOpen: false }));
+  };
+
+  const handleLeaveExcessAndCopy = () => {
+    applyStaffAndCopy({ includeExcess: false });
+  };
+
+  const handleSaveExcessAndCopy = () => {
+    applyStaffAndCopy({ includeExcess: true });
   };
 
   const handleCopyBucket = (managerName, bucketNotes) => {
@@ -1512,6 +1577,13 @@ ${worldWarBunkerNotesText}
               <ChevronRight className="w-4 h-4" />
             </button>
           </div>
+
+          {isFutureShiftDate && (
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-200 border border-amber-400/40 text-[11px] font-bold whitespace-nowrap">
+              <Clock className="w-3 h-3 text-amber-300 shrink-0" />
+              <span>Auto-returns to Today in 5m idle</span>
+            </span>
+          )}
 
           {/* Predefined Staff Selector */}
           <div className="flex items-center gap-2 px-2.5 sm:px-3 py-1.5 bg-slate-900/60 rounded-lg flex-1 sm:flex-none">
@@ -2660,19 +2732,33 @@ ${worldWarBunkerNotesText}
         </div>
       )}
 
-      {/* Cash Excess Check Before Copying Modal */}
+      {/* Pre-Copy Staff Name Reconfirmation & Cash Excess Check Modal */}
       {excessPromptModal.isOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center gap-2.5">
-                <div className="p-2 bg-amber-100 text-amber-700 rounded-xl">
-                  <Coins className="w-5 h-5" />
+                <div className={`p-2 rounded-xl ${
+                  excessPromptModal.needsLaser || excessPromptModal.needsEscape
+                    ? 'bg-amber-100 text-amber-700'
+                    : 'bg-emerald-100 text-emerald-700'
+                }`}>
+                  {excessPromptModal.needsLaser || excessPromptModal.needsEscape ? (
+                    <Coins className="w-5 h-5" />
+                  ) : (
+                    <UserCheck className="w-5 h-5" />
+                  )}
                 </div>
                 <div>
-                  <h3 className="text-base font-black text-slate-900">Cash Excess Check Before Copying</h3>
+                  <h3 className="text-base font-black text-slate-900">
+                    {excessPromptModal.needsLaser || excessPromptModal.needsEscape
+                      ? 'Confirm Staff Name & Cash Excess'
+                      : 'Confirm Staff Name & Copy Report'}
+                  </h3>
                   <p className="text-[11px] text-slate-500 font-medium">
-                    Non-round cash sale detected with blank excess
+                    {excessPromptModal.needsLaser || excessPromptModal.needsEscape
+                      ? 'Verify closing staff name and check non-round cash excess before copying'
+                      : 'Reconfirm the staff name signing off this closing report'}
                   </p>
                 </div>
               </div>
@@ -2680,193 +2766,269 @@ ${worldWarBunkerNotesText}
                 type="button"
                 onClick={() => setExcessPromptModal(prev => ({ ...prev, isOpen: false }))}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
-                aria-label="Close excess check modal"
+                aria-label="Close pre-copy confirmation modal"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {/* Category Cash Status Summary */}
-            <div className="space-y-2">
-              <div className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${excessPromptModal.needsLaser ? 'bg-amber-50/80 border-amber-200' : 'bg-slate-50 border-slate-200'}`}>
-                <div>
-                  <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 block">
-                    Laser Shooter Cash
-                  </span>
-                  <span className="text-sm font-black font-mono text-slate-900">
-                    ₹{excessPromptModal.laserCash.toLocaleString()}
-                  </span>
-                </div>
-                {excessPromptModal.needsLaser ? (
-                  <span className="text-[10px] font-extrabold px-2.5 py-1 rounded-full bg-amber-200/70 text-amber-950 border border-amber-300">
-                    Non-round cash • Excess blank
-                  </span>
-                ) : (
-                  <span className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-slate-200/70 text-slate-600">
-                    {excessPromptModal.laserCash <= 0
-                      ? '₹0 Cash • No check needed'
-                      : isCashRoundFigure(excessPromptModal.laserCash)
-                        ? 'Round figure • No check needed'
-                        : 'Excess entered • No check needed'}
-                  </span>
-                )}
+            {/* Closing Staff Name Reconfirmation */}
+            <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
+                  <UserCheck className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>Closing Staff Name</span>
+                </span>
+                <span className="text-[11px] font-black px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-200">
+                  {resolveDraftStaffName(excessPromptModal.staffOptionInput, excessPromptModal.customStaffInput)}
+                </span>
               </div>
 
-              <div className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${excessPromptModal.needsEscape ? 'bg-amber-50/80 border-amber-200' : 'bg-slate-50 border-slate-200'}`}>
-                <div>
-                  <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 block">
-                    Escape Time Cash
-                  </span>
-                  <span className="text-sm font-black font-mono text-slate-900">
-                    ₹{excessPromptModal.escapeCash.toLocaleString()}
-                  </span>
-                </div>
-                {excessPromptModal.needsEscape ? (
-                  <span className="text-[10px] font-extrabold px-2.5 py-1 rounded-full bg-amber-200/70 text-amber-950 border border-amber-300">
-                    Non-round cash • Excess blank
-                  </span>
-                ) : (
-                  <span className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-slate-200/70 text-slate-600">
-                    {excessPromptModal.escapeCash <= 0
-                      ? '₹0 Cash • No check needed'
-                      : isCashRoundFigure(excessPromptModal.escapeCash)
-                        ? 'Round figure • No check needed'
-                        : 'Excess entered • No check needed'}
-                  </span>
-                )}
+              <div className="flex flex-wrap gap-1.5">
+                {PREDEFINED_STAFF_LIST.map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setExcessPromptModal(prev => ({ ...prev, staffOptionInput: st }))}
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold border transition-all cursor-pointer ${
+                      excessPromptModal.staffOptionInput === st
+                        ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {st}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setExcessPromptModal(prev => ({ ...prev, staffOptionInput: 'custom' }))}
+                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold border transition-all cursor-pointer ${
+                    excessPromptModal.staffOptionInput === 'custom'
+                      ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  Custom Staff Name...
+                </button>
               </div>
+
+              {excessPromptModal.staffOptionInput === 'custom' && (
+                <input
+                  type="text"
+                  placeholder="ENTER CUSTOM STAFF NAME..."
+                  value={excessPromptModal.customStaffInput}
+                  onChange={(e) => setExcessPromptModal(prev => ({
+                    ...prev,
+                    customStaffInput: e.target.value.toUpperCase()
+                  }))}
+                  className="w-full text-xs font-extrabold uppercase text-slate-950 bg-white px-3 py-2 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+              )}
             </div>
 
-            {excessPromptModal.step === 'ask' ? (
-              <div className="space-y-4 pt-1">
-                <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200">
-                  <p className="text-sm font-extrabold text-slate-900">
-                    Any excess amount for{' '}
-                    {excessPromptModal.needsLaser && excessPromptModal.needsEscape
-                      ? 'Laser Shooter & Escape Time'
-                      : excessPromptModal.needsLaser
-                        ? 'Laser Shooter'
-                        : 'Escape Time'}
-                    ?
-                  </p>
-                  <p className="text-xs text-slate-500 mt-1 font-medium">
-                    Choose whether to add an excess amount before copying the WhatsApp closing report.
-                  </p>
-                </div>
-
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2.5 pt-1">
-                  <button
-                    type="button"
-                    onClick={handleLeaveExcessAndCopy}
-                    className="px-4 py-2.5 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors cursor-pointer"
-                  >
-                    No, Leave It &amp; Copy Report
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setExcessPromptModal(prev => ({ ...prev, step: 'input' }))}
-                    className="px-4 py-2.5 text-xs font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl shadow transition-colors cursor-pointer"
-                  >
-                    Yes, Mention Excess
-                  </button>
-                </div>
+            {excessPromptModal.step === 'staff_only' ? (
+              <div className="flex items-center justify-end gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setExcessPromptModal(prev => ({ ...prev, isOpen: false }))}
+                  className="px-4 py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyStaffAndCopy({ includeExcess: false })}
+                  className="px-5 py-2.5 text-xs font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl shadow flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>Confirm &amp; Copy Report</span>
+                </button>
               </div>
             ) : (
-              <div className="space-y-4 pt-1">
-                {excessPromptModal.needsLaser && (
-                  <div className="p-3.5 bg-cyan-50/70 rounded-xl border border-cyan-200 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <label className="text-xs font-black text-cyan-950 uppercase tracking-wide">
-                        Laser Shooter Excess (₹)
-                      </label>
-                      <span className="text-[11px] font-mono font-bold text-cyan-800">
-                        Cash: ₹{excessPromptModal.laserCash.toLocaleString()}
+              <>
+                {/* Category Cash Status Summary */}
+                <div className="space-y-2">
+                  <div className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${excessPromptModal.needsLaser ? 'bg-amber-50/80 border-amber-200' : 'bg-slate-50 border-slate-200'}`}>
+                    <div>
+                      <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 block">
+                        Laser Shooter Cash
+                      </span>
+                      <span className="text-sm font-black font-mono text-slate-900">
+                        ₹{excessPromptModal.laserCash.toLocaleString()}
                       </span>
                     </div>
-                    <input
-                      type="text"
-                      autoFocus
-                      placeholder="e.g. 50"
-                      value={excessPromptModal.laserInput}
-                      onChange={(e) => setExcessPromptModal(prev => ({ ...prev, laserInput: e.target.value }))}
-                      className="w-full text-sm font-mono font-black text-slate-950 bg-white px-3 py-2 rounded-xl border border-cyan-300 focus:outline-none focus:ring-2 focus:ring-cyan-500"
-                    />
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-[10px] font-bold text-slate-500 mr-1">Quick add:</span>
-                      {[10, 20, 50, 100].map(amt => (
-                        <button
-                          key={amt}
-                          type="button"
-                          onClick={() => setExcessPromptModal(prev => ({ ...prev, laserInput: String(amt) }))}
-                          className={`px-2.5 py-1 text-[11px] font-bold rounded-lg border transition-colors cursor-pointer ${
-                            excessPromptModal.laserInput === String(amt)
-                              ? 'bg-cyan-600 text-white border-cyan-600'
-                              : 'bg-white text-cyan-900 border-cyan-200 hover:bg-cyan-100'
-                          }`}
-                        >
-                          ₹{amt}
-                        </button>
-                      ))}
-                    </div>
+                    {excessPromptModal.needsLaser ? (
+                      <span className="text-[10px] font-extrabold px-2.5 py-1 rounded-full bg-amber-200/70 text-amber-950 border border-amber-300">
+                        Non-round cash • Excess blank
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-slate-200/70 text-slate-600">
+                        {excessPromptModal.laserCash <= 0
+                          ? '₹0 Cash • No check needed'
+                          : isCashRoundFigure(excessPromptModal.laserCash)
+                            ? 'Round figure • No check needed'
+                            : 'Excess entered • No check needed'}
+                      </span>
+                    )}
                   </div>
-                )}
 
-                {excessPromptModal.needsEscape && (
-                  <div className="p-3.5 bg-red-50/70 rounded-xl border border-red-200 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <label className="text-xs font-black text-red-950 uppercase tracking-wide">
-                        Escape Time Excess (₹)
-                      </label>
-                      <span className="text-[11px] font-mono font-bold text-red-800">
-                        Cash: ₹{excessPromptModal.escapeCash.toLocaleString()}
+                  <div className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${excessPromptModal.needsEscape ? 'bg-amber-50/80 border-amber-200' : 'bg-slate-50 border-slate-200'}`}>
+                    <div>
+                      <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 block">
+                        Escape Time Cash
+                      </span>
+                      <span className="text-sm font-black font-mono text-slate-900">
+                        ₹{excessPromptModal.escapeCash.toLocaleString()}
                       </span>
                     </div>
-                    <input
-                      type="text"
-                      autoFocus={!excessPromptModal.needsLaser}
-                      placeholder="e.g. 50"
-                      value={excessPromptModal.escapeInput}
-                      onChange={(e) => setExcessPromptModal(prev => ({ ...prev, escapeInput: e.target.value }))}
-                      className="w-full text-sm font-mono font-black text-slate-950 bg-white px-3 py-2 rounded-xl border border-red-300 focus:outline-none focus:ring-2 focus:ring-red-500"
-                    />
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-[10px] font-bold text-slate-500 mr-1">Quick add:</span>
-                      {[10, 20, 50, 100].map(amt => (
-                        <button
-                          key={amt}
-                          type="button"
-                          onClick={() => setExcessPromptModal(prev => ({ ...prev, escapeInput: String(amt) }))}
-                          className={`px-2.5 py-1 text-[11px] font-bold rounded-lg border transition-colors cursor-pointer ${
-                            excessPromptModal.escapeInput === String(amt)
-                              ? 'bg-red-600 text-white border-red-600'
-                              : 'bg-white text-red-900 border-red-200 hover:bg-red-100'
-                          }`}
-                        >
-                          ₹{amt}
-                        </button>
-                      ))}
-                    </div>
+                    {excessPromptModal.needsEscape ? (
+                      <span className="text-[10px] font-extrabold px-2.5 py-1 rounded-full bg-amber-200/70 text-amber-950 border border-amber-300">
+                        Non-round cash • Excess blank
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-slate-200/70 text-slate-600">
+                        {excessPromptModal.escapeCash <= 0
+                          ? '₹0 Cash • No check needed'
+                          : isCashRoundFigure(excessPromptModal.escapeCash)
+                            ? 'Round figure • No check needed'
+                            : 'Excess entered • No check needed'}
+                      </span>
+                    )}
                   </div>
-                )}
-
-                <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
-                  <button
-                    type="button"
-                    onClick={() => setExcessPromptModal(prev => ({ ...prev, step: 'ask' }))}
-                    className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
-                  >
-                    Back
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleSaveExcessAndCopy}
-                    className="px-5 py-2.5 text-xs font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl shadow flex items-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    <Check className="w-4 h-4" />
-                    <span>Save Excess &amp; Copy Report</span>
-                  </button>
                 </div>
-              </div>
+
+                {excessPromptModal.step === 'ask' ? (
+                  <div className="space-y-4 pt-1">
+                    <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200">
+                      <p className="text-sm font-extrabold text-slate-900">
+                        Any excess amount for{' '}
+                        {excessPromptModal.needsLaser && excessPromptModal.needsEscape
+                          ? 'Laser Shooter & Escape Time'
+                          : excessPromptModal.needsLaser
+                            ? 'Laser Shooter'
+                            : 'Escape Time'}
+                        ?
+                      </p>
+                      <p className="text-xs text-slate-500 mt-1 font-medium">
+                        Cash sale is non-round and excess is blank. Add excess or leave it as 00 before copying.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={handleLeaveExcessAndCopy}
+                        className="px-4 py-2.5 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors cursor-pointer"
+                      >
+                        No, Leave Excess &amp; Copy Report
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setExcessPromptModal(prev => ({ ...prev, step: 'input' }))}
+                        className="px-4 py-2.5 text-xs font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl shadow transition-colors cursor-pointer"
+                      >
+                        Yes, Mention Excess
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-4 pt-1">
+                    {excessPromptModal.needsLaser && (
+                      <div className="p-3.5 bg-cyan-50/70 rounded-xl border border-cyan-200 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <label className="text-xs font-black text-cyan-950 uppercase tracking-wide">
+                            Laser Shooter Excess (₹)
+                          </label>
+                          <span className="text-[11px] font-mono font-bold text-cyan-800">
+                            Cash: ₹{excessPromptModal.laserCash.toLocaleString()}
+                          </span>
+                        </div>
+                        <input
+                          type="text"
+                          autoFocus
+                          placeholder="e.g. 50"
+                          value={excessPromptModal.laserInput}
+                          onChange={(e) => setExcessPromptModal(prev => ({ ...prev, laserInput: e.target.value }))}
+                          className="w-full text-sm font-mono font-black text-slate-950 bg-white px-3 py-2 rounded-xl border border-cyan-300 focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                        />
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[10px] font-bold text-slate-500 mr-1">Quick add:</span>
+                          {[10, 20, 50, 100].map(amt => (
+                            <button
+                              key={amt}
+                              type="button"
+                              onClick={() => setExcessPromptModal(prev => ({ ...prev, laserInput: String(amt) }))}
+                              className={`px-2.5 py-1 text-[11px] font-bold rounded-lg border transition-colors cursor-pointer ${
+                                excessPromptModal.laserInput === String(amt)
+                                  ? 'bg-cyan-600 text-white border-cyan-600'
+                                  : 'bg-white text-cyan-900 border-cyan-200 hover:bg-cyan-100'
+                              }`}
+                            >
+                              ₹{amt}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {excessPromptModal.needsEscape && (
+                      <div className="p-3.5 bg-red-50/70 rounded-xl border border-red-200 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <label className="text-xs font-black text-red-950 uppercase tracking-wide">
+                            Escape Time Excess (₹)
+                          </label>
+                          <span className="text-[11px] font-mono font-bold text-red-800">
+                            Cash: ₹{excessPromptModal.escapeCash.toLocaleString()}
+                          </span>
+                        </div>
+                        <input
+                          type="text"
+                          autoFocus={!excessPromptModal.needsLaser}
+                          placeholder="e.g. 50"
+                          value={excessPromptModal.escapeInput}
+                          onChange={(e) => setExcessPromptModal(prev => ({ ...prev, escapeInput: e.target.value }))}
+                          className="w-full text-sm font-mono font-black text-slate-950 bg-white px-3 py-2 rounded-xl border border-red-300 focus:outline-none focus:ring-2 focus:ring-red-500"
+                        />
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[10px] font-bold text-slate-500 mr-1">Quick add:</span>
+                          {[10, 20, 50, 100].map(amt => (
+                            <button
+                              key={amt}
+                              type="button"
+                              onClick={() => setExcessPromptModal(prev => ({ ...prev, escapeInput: String(amt) }))}
+                              className={`px-2.5 py-1 text-[11px] font-bold rounded-lg border transition-colors cursor-pointer ${
+                                excessPromptModal.escapeInput === String(amt)
+                                  ? 'bg-red-600 text-white border-red-600'
+                                  : 'bg-white text-red-900 border-red-200 hover:bg-red-100'
+                              }`}
+                            >
+                              ₹{amt}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => setExcessPromptModal(prev => ({ ...prev, step: 'ask' }))}
+                        className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
+                      >
+                        Back
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSaveExcessAndCopy}
+                        className="px-5 py-2.5 text-xs font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl shadow flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <Check className="w-4 h-4" />
+                        <span>Save &amp; Copy Report</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
             )}
           </div>
         </div>
