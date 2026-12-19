@@ -562,14 +562,24 @@ export const ClosingReportDashboard = ({
       Cash: 0,
       Card: 0,
       'UPI-New Pay': 0,
-      total: 0
+      total: 0,
+      countsByMethod: {
+        Cash: 0,
+        Card: 0,
+        'UPI-New Pay': 0
+      },
+      groupCount: 0
     };
-    [...advancesReceivedToday, ...sameDayPendingAdvances].forEach(b => {
-      const advMap = getBookingAdvancePaymentsMap(b);
-      Object.entries(advMap).forEach(([m, amt]) => {
+    const grouped = groupAdvanceBookings([...advancesReceivedToday, ...sameDayPendingAdvances]);
+    totals.groupCount = grouped.length;
+    grouped.forEach(g => {
+      Object.entries(g.methodTotals).forEach(([m, amt]) => {
         if (amt > 0) {
           totals[m] = (totals[m] || 0) + amt;
           totals.total += amt;
+          if (totals.countsByMethod[m] !== undefined) {
+            totals.countsByMethod[m] += 1;
+          }
         }
       });
     });
@@ -604,6 +614,12 @@ export const ClosingReportDashboard = ({
       Card: 0,
       'UPI-New Pay': 0,
       total: 0,
+      countsByMethod: {
+        Cash: 0,
+        Card: 0,
+        'UPI-New Pay': 0
+      },
+      groupCount: 0,
       datesByMethod: {
         Cash: [],
         Card: [],
@@ -615,15 +631,18 @@ export const ClosingReportDashboard = ({
       Card: new Set(),
       'UPI-New Pay': new Set()
     };
-    advancesAdjustedToday.forEach(b => {
-      const advMap = getBookingAdvancePaymentsMap(b);
-      const formattedAdvDate = formatDateDDMMYYYY(normalizeDate(b.advanceDate));
-      Object.entries(advMap).forEach(([m, amt]) => {
+    const grouped = groupAdvanceBookings(advancesAdjustedToday);
+    totals.groupCount = grouped.length;
+    grouped.forEach(g => {
+      Object.entries(g.methodTotals).forEach(([m, amt]) => {
         if (amt > 0) {
           totals[m] = (totals[m] || 0) + amt;
           totals.total += amt;
-          if (formattedAdvDate && dateSets[m]) {
-            dateSets[m].add(formattedAdvDate);
+          if (totals.countsByMethod[m] !== undefined) {
+            totals.countsByMethod[m] += 1;
+          }
+          if (g.advanceDateFormatted && dateSets[m]) {
+            dateSets[m].add(g.advanceDateFormatted);
           }
         }
       });
@@ -1300,23 +1319,26 @@ export const ClosingReportDashboard = ({
 
   // Split advance groups: Laser-Shooter-only go under Laser Shooter; Escape-Time-only or LS+ET go under Escape Time (end) in ONE place.
   const advanceNoteBlocks = useMemo(() => {
-    const formatSectionBlock = (receivedGroups, adjustedGroups, hasBothFutureAndPending) => {
-      if (receivedGroups.length === 0 && adjustedGroups.length === 0) return '';
-      const sections = ['*ADVANCE BOOKING NOTE*'];
+    const formatSectionBlock = (receivedGroups, adjustedGroups) => {
+      const totalEntries = receivedGroups.length + adjustedGroups.length;
+      if (totalEntries === 0) return '';
+      const entryWord = totalEntries === 1 ? 'Entry' : 'Entries';
+      const sections = [`*ADVANCE BOOKING NOTE (${totalEntries} ${entryWord})*`];
 
       if (receivedGroups.length > 0) {
         const hasFuture = receivedGroups.some((g) => g.isFuture);
         const hasPending = receivedGroups.some((g) => g.isSameDayPending);
-        const headerLabel = (hasBothFutureAndPending || (hasFuture && hasPending))
-          ? 'Advances Received Today (Future & Pending Bookings):'
+        const recvWord = receivedGroups.length === 1 ? 'Entry' : 'Entries';
+        const headerLabel = (hasFuture && hasPending)
+          ? `Advances Received Today (Future & Pending Bookings — ${receivedGroups.length} ${recvWord}):`
           : hasFuture
-            ? 'Advances Received Today (Future Bookings):'
-            : 'Pending Advances Received Today (Not in Overall Sale):';
+            ? `Advances Received Today (Future Bookings — ${receivedGroups.length} ${recvWord}):`
+            : `Pending Advances Received Today (Not in Overall Sale — ${receivedGroups.length} ${recvWord}):`;
         const lines = [headerLabel];
         const excessTotals = { Cash: 0, Card: 0, 'UPI-New Pay': 0 };
-        receivedGroups.forEach((g) => {
+        receivedGroups.forEach((g, idx) => {
           lines.push(
-            `- *${g.customerName}*${g.phone ? ` (${g.phone})` : ''}: *${g.games.join(', ')}* | Game Date: *${g.gameDateFormatted}* | Advance Paid Today (${g.advanceDateFormatted}): *₹${g.advancePaid.toLocaleString()}/-* via ${g.methodSummary}`
+            `${idx + 1}. *${g.customerName}*${g.phone ? ` (${g.phone})` : ''}: *${g.games.join(', ')}* | Game Date: *${g.gameDateFormatted}* | Advance Paid Today (${g.advanceDateFormatted}): *₹${g.advancePaid.toLocaleString()}/-* via ${g.methodSummary}`
           );
           excessTotals.Cash += g.methodTotals.Cash || 0;
           excessTotals.Card += g.methodTotals.Card || 0;
@@ -1333,12 +1355,13 @@ export const ClosingReportDashboard = ({
       if (adjustedGroups.length > 0) {
         const advDatesList = Array.from(new Set(adjustedGroups.map((g) => g.advanceDateFormatted).filter(Boolean)));
         const advDatesLabel = advDatesList.length > 0 ? advDatesList.join(', ') : 'advance date';
-        const lines = [`Advances Adjusted Today (Paid on ${advDatesLabel}):`];
+        const adjWord = adjustedGroups.length === 1 ? 'Entry' : 'Entries';
+        const lines = [`Advances Adjusted Today (Paid on ${advDatesLabel} — ${adjustedGroups.length} ${adjWord}):`];
         const shortTotals = { Cash: 0, Card: 0, 'UPI-New Pay': 0 };
         let shortSum = 0;
-        adjustedGroups.forEach((g) => {
+        adjustedGroups.forEach((g, idx) => {
           lines.push(
-            `- *${g.customerName}*${g.phone ? ` (${g.phone})` : ''}: *${g.games.join(', ')}* (${g.gameDateFormatted}) | Advance Paid on ${g.advanceDateFormatted}: *₹${g.advancePaid.toLocaleString()}/-* via ${g.methodSummary}${g.gameDayCollected > 0 ? ` | Balance Collected Today: ₹${g.gameDayCollected.toLocaleString()}/-` : ''}`
+            `${idx + 1}. *${g.customerName}*${g.phone ? ` (${g.phone})` : ''}: *${g.games.join(', ')}* (${g.gameDateFormatted}) | Advance Paid on ${g.advanceDateFormatted}: *₹${g.advancePaid.toLocaleString()}/-* via ${g.methodSummary}${g.gameDayCollected > 0 ? ` | Balance Collected Today: ₹${g.gameDayCollected.toLocaleString()}/-` : ''}`
           );
           shortTotals.Cash += g.methodTotals.Cash || 0;
           shortTotals.Card += g.methodTotals.Card || 0;
@@ -1390,8 +1413,11 @@ export const ClosingReportDashboard = ({
     const escapeAndMixedAdjusted = adjustedGroups.filter((g) => g.hasEscape || !g.hasLaser);
 
     return {
-      laser: formatSectionBlock(laserOnlyReceived, laserOnlyAdjusted, false),
-      escape: formatSectionBlock(escapeAndMixedReceived, escapeAndMixedAdjusted, false),
+      laser: formatSectionBlock(laserOnlyReceived, laserOnlyAdjusted),
+      escape: formatSectionBlock(escapeAndMixedReceived, escapeAndMixedAdjusted),
+      laserCount: laserOnlyReceived.length + laserOnlyAdjusted.length,
+      escapeCount: escapeAndMixedReceived.length + escapeAndMixedAdjusted.length,
+      totalCount: taggedReceived.length + adjustedGroups.length,
     };
   }, [advancesReceivedToday, sameDayPendingAdvances, advancesAdjustedToday]);
 
@@ -1984,7 +2010,7 @@ ${worldWarBunkerNotesText}${escapeAdvanceNoteBlock}
             className="px-4 py-2 bg-cyan-600 hover:bg-cyan-700 text-white text-xs font-extrabold rounded-xl flex items-center gap-1.5 shadow-sm transition-all"
           >
             <Printer className="w-4 h-4" />
-            Print Laser Notes
+            Print Laser Notes{advanceNoteBlocks.laserCount > 0 ? ` (${advanceNoteBlocks.laserCount} Adv)` : ''}
           </button>
 
           <button
@@ -1995,7 +2021,7 @@ ${worldWarBunkerNotesText}${escapeAdvanceNoteBlock}
             className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white text-xs font-extrabold rounded-xl flex items-center gap-1.5 shadow-sm transition-all"
           >
             <Printer className="w-4 h-4" />
-            Print Escape Notes
+            Print Escape Notes{advanceNoteBlocks.escapeCount > 0 ? ` (${advanceNoteBlocks.escapeCount} Adv)` : ''}
           </button>
         </div>
       </div>
@@ -2036,16 +2062,28 @@ ${worldWarBunkerNotesText}${escapeAdvanceNoteBlock}
                 <span className="text-base font-extrabold text-slate-900 font-mono block">
                   ₹{amount.toLocaleString()}
                 </span>
-                {methodExcess > 0 && (
-                  <span className="text-[10px] font-extrabold text-emerald-800 bg-emerald-100/90 border border-emerald-200 px-2 py-0.5 rounded-lg block leading-tight">
-                    +₹{methodExcess.toLocaleString()} {advancesReceivedToday.length > 0 ? 'Advance Excess Today (for future booking)' : 'Pending Advance Collected Today'}
-                  </span>
-                )}
-                {methodShort > 0 && (
-                  <span className="text-[10px] font-extrabold text-amber-900 bg-amber-100/90 border border-amber-200 px-2 py-0.5 rounded-lg block leading-tight">
-                    Advance Short Adjusted: -₹{methodShort.toLocaleString()} (paid on {(advanceShortByMethod.datesByMethod?.[method] || []).join(', ') || 'advance date'})
-                  </span>
-                )}
+                {methodExcess > 0 && (() => {
+                  const excCnt = advanceExcessByMethod.countsByMethod?.[method] || 0;
+                  const excLabel = advancesReceivedToday.length > 0 && sameDayPendingAdvances.length > 0
+                    ? 'Advance Excess Today'
+                    : advancesReceivedToday.length > 0
+                      ? 'Advance Excess Today (for future booking)'
+                      : 'Pending Advance Collected Today';
+                  return (
+                    <span className="text-[10px] font-extrabold text-emerald-800 bg-emerald-100/90 border border-emerald-200 px-2 py-0.5 rounded-lg block leading-tight">
+                      +₹{methodExcess.toLocaleString()} {excLabel}{excCnt > 0 ? ` (${excCnt} ${excCnt === 1 ? 'entry' : 'entries'})` : ''}
+                    </span>
+                  );
+                })()}
+                {methodShort > 0 && (() => {
+                  const shortCnt = advanceShortByMethod.countsByMethod?.[method] || 0;
+                  const shortDates = (advanceShortByMethod.datesByMethod?.[method] || []).join(', ') || 'advance date';
+                  return (
+                    <span className="text-[10px] font-extrabold text-amber-900 bg-amber-100/90 border border-amber-200 px-2 py-0.5 rounded-lg block leading-tight">
+                      Advance Short Adjusted: -₹{methodShort.toLocaleString()} ({shortCnt > 0 ? `${shortCnt} ${shortCnt === 1 ? 'entry' : 'entries'} • ` : ''}paid on {shortDates})
+                    </span>
+                  );
+                })()}
               </div>
             );
           })}
@@ -2082,9 +2120,20 @@ ${worldWarBunkerNotesText}${escapeAdvanceNoteBlock}
                 </p>
               </div>
             </div>
-            <span className="text-xs font-mono font-extrabold px-3 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
-              {advanceDisplayEntries.length} Advance {advanceDisplayEntries.length === 1 ? 'Entry' : 'Entries'}
-            </span>
+            {(() => {
+              const recvCount = advancesReceivedToday.length + sameDayPendingAdvances.length;
+              const adjCount = advancesAdjustedToday.length;
+              const pendCount = pendingSettlementToday.length;
+              const parts = [];
+              if (recvCount > 0) parts.push(`${recvCount} Received`);
+              if (adjCount > 0) parts.push(`${adjCount} Adjusted`);
+              if (pendCount > 0) parts.push(`${pendCount} Pending`);
+              return (
+                <span className="text-xs font-mono font-extrabold px-3 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
+                  {advanceDisplayEntries.length} Advance {advanceDisplayEntries.length === 1 ? 'Entry' : 'Entries'}{parts.length > 0 ? ` (${parts.join(' • ')})` : ''}
+                </span>
+              );
+            })()}
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
@@ -3481,10 +3530,10 @@ ${worldWarBunkerNotesText}${escapeAdvanceNoteBlock}
                   {(advanceExcessByMethod.Cash > 0 || advanceShortByMethod.Cash > 0) && (
                     <div className="p-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 text-[11px] font-bold text-emerald-950 space-y-0.5">
                       {advanceExcessByMethod.Cash > 0 && (
-                        <div>+₹{advanceExcessByMethod.Cash.toLocaleString()} Cash Advance Excess Today (for future booking)</div>
+                        <div>+₹{advanceExcessByMethod.Cash.toLocaleString()} Cash Advance Excess Today ({advanceExcessByMethod.countsByMethod?.Cash || 1} {(advanceExcessByMethod.countsByMethod?.Cash || 1) === 1 ? 'entry' : 'entries'} • for future booking)</div>
                       )}
                       {advanceShortByMethod.Cash > 0 && (
-                        <div className="text-amber-900">Cash Advance Short Adjusted: -₹{advanceShortByMethod.Cash.toLocaleString()} (paid on {(advanceShortByMethod.datesByMethod?.Cash || []).join(', ') || 'advance date'})</div>
+                        <div className="text-amber-900">Cash Advance Short Adjusted: -₹{advanceShortByMethod.Cash.toLocaleString()} ({advanceShortByMethod.countsByMethod?.Cash || 1} {(advanceShortByMethod.countsByMethod?.Cash || 1) === 1 ? 'entry' : 'entries'} • paid on {(advanceShortByMethod.datesByMethod?.Cash || []).join(', ') || 'advance date'})</div>
                       )}
                     </div>
                   )}
