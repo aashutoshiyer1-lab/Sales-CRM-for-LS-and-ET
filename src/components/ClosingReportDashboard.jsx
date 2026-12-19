@@ -603,17 +603,34 @@ export const ClosingReportDashboard = ({
       Cash: 0,
       Card: 0,
       'UPI-New Pay': 0,
-      total: 0
+      total: 0,
+      datesByMethod: {
+        Cash: [],
+        Card: [],
+        'UPI-New Pay': []
+      }
+    };
+    const dateSets = {
+      Cash: new Set(),
+      Card: new Set(),
+      'UPI-New Pay': new Set()
     };
     advancesAdjustedToday.forEach(b => {
       const advMap = getBookingAdvancePaymentsMap(b);
+      const formattedAdvDate = formatDateDDMMYYYY(normalizeDate(b.advanceDate));
       Object.entries(advMap).forEach(([m, amt]) => {
         if (amt > 0) {
           totals[m] = (totals[m] || 0) + amt;
           totals.total += amt;
+          if (formattedAdvDate && dateSets[m]) {
+            dateSets[m].add(formattedAdvDate);
+          }
         }
       });
     });
+    totals.datesByMethod.Cash = Array.from(dateSets.Cash);
+    totals.datesByMethod.Card = Array.from(dateSets.Card);
+    totals.datesByMethod['UPI-New Pay'] = Array.from(dateSets['UPI-New Pay']);
     return totals;
   }, [advancesAdjustedToday]);
 
@@ -1314,14 +1331,14 @@ export const ClosingReportDashboard = ({
       }
 
       if (adjustedGroups.length > 0) {
-        const earlierDatesList = Array.from(new Set(adjustedGroups.map((g) => g.advanceDateFormatted).filter(Boolean)));
-        const earlierDatesLabel = earlierDatesList.length > 0 ? earlierDatesList.join(', ') : 'earlier date';
-        const lines = [`Advances Adjusted Today (Paid on ${earlierDatesLabel}):`];
+        const advDatesList = Array.from(new Set(adjustedGroups.map((g) => g.advanceDateFormatted).filter(Boolean)));
+        const advDatesLabel = advDatesList.length > 0 ? advDatesList.join(', ') : 'advance date';
+        const lines = [`Advances Adjusted Today (Paid on ${advDatesLabel}):`];
         const shortTotals = { Cash: 0, Card: 0, 'UPI-New Pay': 0 };
         let shortSum = 0;
         adjustedGroups.forEach((g) => {
           lines.push(
-            `- *${g.customerName}*${g.phone ? ` (${g.phone})` : ''}: *${g.games.join(', ')}* (${g.gameDateFormatted}) | Advance Paid Earlier (${g.advanceDateFormatted}): *₹${g.advancePaid.toLocaleString()}/-* via ${g.methodSummary}${g.gameDayCollected > 0 ? ` | Balance Collected Today: ₹${g.gameDayCollected.toLocaleString()}/-` : ''}`
+            `- *${g.customerName}*${g.phone ? ` (${g.phone})` : ''}: *${g.games.join(', ')}* (${g.gameDateFormatted}) | Advance Paid on ${g.advanceDateFormatted}: *₹${g.advancePaid.toLocaleString()}/-* via ${g.methodSummary}${g.gameDayCollected > 0 ? ` | Balance Collected Today: ₹${g.gameDayCollected.toLocaleString()}/-` : ''}`
           );
           shortTotals.Cash += g.methodTotals.Cash || 0;
           shortTotals.Card += g.methodTotals.Card || 0;
@@ -1333,7 +1350,7 @@ export const ClosingReportDashboard = ({
         if (shortTotals.Card > 0) shortParts.push(`Card ₹${shortTotals.Card.toLocaleString()}/-`);
         if (shortTotals['UPI-New Pay'] > 0) shortParts.push(`UPI ₹${shortTotals['UPI-New Pay'].toLocaleString()}/-`);
         const shortMethodLabel = shortParts.length > 0 ? shortParts.join(' + ') : `₹${shortSum.toLocaleString()}/-`;
-        lines.push(`Today's Short in ${shortMethodLabel} (Collected in Advance on ${earlierDatesLabel} — Payment Method Adjustment Only, Not Adjusted from Overall Sale)`);
+        lines.push(`Today's Short in ${shortMethodLabel} (Collected in Advance on ${advDatesLabel} — Payment Method Adjustment Only, Not Adjusted from Overall Sale)`);
         sections.push(lines.join('\n'));
       }
 
@@ -2026,7 +2043,7 @@ ${worldWarBunkerNotesText}${escapeAdvanceNoteBlock}
                 )}
                 {methodShort > 0 && (
                   <span className="text-[10px] font-extrabold text-amber-900 bg-amber-100/90 border border-amber-200 px-2 py-0.5 rounded-lg block leading-tight">
-                    Advance Short Adjusted: -₹{methodShort.toLocaleString()} (paid on earlier date)
+                    Advance Short Adjusted: -₹{methodShort.toLocaleString()} (paid on {(advanceShortByMethod.datesByMethod?.[method] || []).join(', ') || 'advance date'})
                   </span>
                 )}
               </div>
@@ -2101,7 +2118,7 @@ ${worldWarBunkerNotesText}${escapeAdvanceNoteBlock}
                       }
                     : kind === 'SHORT_ADJUSTED'
                       ? {
-                          label: 'SHORT ADJUSTED (Advance Paid Earlier)',
+                          label: `SHORT ADJUSTED (Paid on ${formatDateDDMMYYYY(normalizeDate(b.advanceDate))})`,
                           cls: 'bg-cyan-100 text-cyan-950 border-cyan-300',
                           cardCls: 'bg-cyan-50/40 border-cyan-200'
                         }
@@ -3467,7 +3484,7 @@ ${worldWarBunkerNotesText}${escapeAdvanceNoteBlock}
                         <div>+₹{advanceExcessByMethod.Cash.toLocaleString()} Cash Advance Excess Today (for future booking)</div>
                       )}
                       {advanceShortByMethod.Cash > 0 && (
-                        <div className="text-amber-900">Cash Advance Short Adjusted: -₹{advanceShortByMethod.Cash.toLocaleString()} (paid on earlier date)</div>
+                        <div className="text-amber-900">Cash Advance Short Adjusted: -₹{advanceShortByMethod.Cash.toLocaleString()} (paid on {(advanceShortByMethod.datesByMethod?.Cash || []).join(', ') || 'advance date'})</div>
                       )}
                     </div>
                   )}
