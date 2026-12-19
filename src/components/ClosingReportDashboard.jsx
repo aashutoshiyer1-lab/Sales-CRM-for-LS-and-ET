@@ -21,13 +21,20 @@ import {
   RotateCcw,
   X,
   Camera,
-  GitBranch
+  GitBranch,
+  ZoomIn,
+  CreditCard
 } from 'lucide-react';
 import { VENUES, getLocalDateString } from '../config/venueData';
 import { getBookingCategory, getGameCategoryLabel, formatSentenceCaseInput } from '../utils/pricingEngine';
 import { DiscountEntryModal, formatSingleDiscountNote } from './DiscountEntryModal';
 import { EscapeTimeSplitModal } from './EscapeTimeSplitModal';
 import { subscribeClosingReport, saveClosingReport } from '../config/firebase';
+import {
+  getBookingAdvancePaymentsMap,
+  formatAdvanceMethodSummary,
+  getCustomerDateTotals
+} from '../utils/advanceCarryForward';
 
 export const getInitialShiftDate = () => {
   const now = new Date();
@@ -99,6 +106,127 @@ const formatExcessValue = (val) => {
   const n = parseInt(clean, 10);
   if (isNaN(n) || n <= 0) return '00';
   return `₹${n} over`;
+};
+
+const normalizeAdvanceMethod = (method) => {
+  if (method === 'Cash' || method === 'Card' || method === 'UPI-New Pay') return method;
+  if (!method) return 'Cash';
+  const lower = String(method).toLowerCase();
+  if (lower.includes('card')) return 'Card';
+  if (lower.includes('upi')) return 'UPI-New Pay';
+  return 'Cash';
+};
+
+const sumBookingPayments = (payments) => {
+  if (!payments || typeof payments !== 'object') return 0;
+  return Object.values(payments).reduce((sum, v) => sum + (Number(v) || 0), 0);
+};
+
+const accumulateBookingPayments = (totals, b, targetDate) => {
+  if (b.payments) {
+    Object.keys(totals).forEach(method => {
+      let val = Number(b.payments[method]) || 0;
+      if (!val && method === 'Razorpay (Website Bookings)') {
+        val = Number(b.payments['Razorpay( website bookings)']) || Number(b.payments['Razorpay']) || 0;
+      }
+      if (!val && method === 'Activity Kids') {
+        val = Number(b.payments['Activity kids']) || 0;
+      }
+      totals[method] += val;
+    });
+  }
+  if (
+    b.isAdvanceBooking &&
+    Number(b.advanceAmount) > 0 &&
+    normalizeDate(b.advanceDate) === targetDate &&
+    normalizeDate(b.date) === targetDate
+  ) {
+    const advMap = getBookingAdvancePaymentsMap(b);
+    Object.entries(advMap).forEach(([method, amt]) => {
+      if (amt > 0) {
+        totals[method] = (totals[method] || 0) + amt;
+      }
+    });
+  }
+};
+
+const groupAdvanceBookings = (list) => {
+  const groupsMap = new Map();
+  list.forEach((b) => {
+    const cleanName = (b.customerName || 'GUEST').trim().toUpperCase();
+    const cleanPhone = (b.phone || '').trim();
+    const phoneDigits = cleanPhone.replace(/\D/g, '').slice(-10);
+    const advDateNorm = normalizeDate(b.advanceDate);
+    const gameDateNorm = normalizeDate(b.date);
+    const key = `${cleanName}||${phoneDigits}||${advDateNorm}||${gameDateNorm}`;
+
+    if (!groupsMap.has(key)) {
+      groupsMap.set(key, {
+        customerName: cleanName,
+        phone: cleanPhone,
+        advanceDateFormatted: formatDateDDMMYYYY(advDateNorm),
+        gameDateFormatted: formatDateDDMMYYYY(gameDateNorm),
+        games: [],
+        advancePaid: 0,
+        gameDayCollected: 0,
+        methodTotals: { Cash: 0, Card: 0, 'UPI-New Pay': 0 },
+        cardUtrs: new Set(),
+        upiUtrs: new Set(),
+        fallbackUtrs: new Set()
+      });
+    }
+
+    const g = groupsMap.get(key);
+    const baseGame = (b.gameName || b.gameId || 'Game').trim();
+    const gameLabel = b.venue === VENUES.LASER_SHOOTER && !baseGame.toLowerCase().includes('laser')
+      ? `${baseGame} (Laser Shooter)`
+      : baseGame;
+    if (gameLabel) {
+      g.games.push(gameLabel);
+    }
+    const advMap = getBookingAdvancePaymentsMap(b);
+    g.advancePaid += Number(b.advanceAmount) || (advMap.Cash + advMap.Card + advMap['UPI-New Pay']);
+    g.gameDayCollected += sumBookingPayments(b.payments);
+
+    g.methodTotals.Cash += advMap.Cash || 0;
+    g.methodTotals.Card += advMap.Card || 0;
+    g.methodTotals['UPI-New Pay'] += advMap['UPI-New Pay'] || 0;
+
+    if (b.advanceCardUtrLast4) g.cardUtrs.add(String(b.advanceCardUtrLast4).trim());
+    if (b.advanceUpiUtrLast4) g.upiUtrs.add(String(b.advanceUpiUtrLast4).trim());
+    if (!b.advanceCardUtrLast4 && !b.advanceUpiUtrLast4 && b.advanceUtrLast4) {
+      g.fallbackUtrs.add(String(b.advanceUtrLast4).trim());
+    }
+  });
+
+  return Array.from(groupsMap.values()).map((g) => {
+    const activeEntries = Object.entries(g.methodTotals).filter(([, amt]) => amt > 0);
+    const isMulti = activeEntries.length > 1;
+    const parts = activeEntries.map(([method, amt]) => {
+      const label = method === 'UPI-New Pay' ? (isMulti ? 'UPI' : 'UPI-New Pay') : method;
+      let utrSuffix = '';
+      if (method === 'Card' && g.cardUtrs.size > 0) {
+        utrSuffix = ` (UTR: ${Array.from(g.cardUtrs).map(u => `****${u}`).join(', ')})`;
+      } else if (method === 'UPI-New Pay' && g.upiUtrs.size > 0) {
+        utrSuffix = ` (UTR: ${Array.from(g.upiUtrs).map(u => `****${u}`).join(', ')})`;
+      }
+      return isMulti
+        ? `${label} ₹${amt.toLocaleString()}${utrSuffix}`
+        : `${label}${utrSuffix}`;
+    });
+
+    if (g.cardUtrs.size === 0 && g.upiUtrs.size === 0 && g.fallbackUtrs.size > 0) {
+      const fbText = Array.from(g.fallbackUtrs).map(u => `****${u}`).join(', ');
+      if (parts.length > 0) {
+        parts[parts.length - 1] += ` (UTR: ${fbText})`;
+      }
+    }
+
+    return {
+      ...g,
+      methodSummary: parts.length > 0 ? parts.join(' + ') : 'Cash'
+    };
+  });
 };
 
 const PREDEFINED_STAFF_LIST = [
@@ -207,6 +335,16 @@ export const ClosingReportDashboard = ({
   const [printLaserModalOpen, setPrintLaserModalOpen] = useState(false);
   const [printEscapeModalOpen, setPrintEscapeModalOpen] = useState(false);
   const [showSplitModal, setShowSplitModal] = useState(false);
+  const [proofPreviewModal, setProofPreviewModal] = useState(null);
+
+  useEffect(() => {
+    if (!proofPreviewModal) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setProofPreviewModal(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [proofPreviewModal]);
   
   const [customLaserPrintText, setCustomLaserPrintText] = useState('');
   const [customEscapePrintText, setCustomEscapePrintText] = useState('');
@@ -388,8 +526,116 @@ export const ClosingReportDashboard = ({
     return bookings.filter(b => normalizeDate(b.date) === targetDate && (b.status === 'No Show' || b.status === 'Cancelled'));
   }, [bookings, shiftDate]);
 
+  // --- TWO-DAY ADVANCE BOOKING ACCOUNTING RELATIVE TO shiftDate ---
+  // 1. Excess Day: advance collected today (advanceDate === shiftDate) for a future/other game date (Pending or Confirmed)
+  const advancesReceivedToday = useMemo(() => {
+    const targetDate = normalizeDate(shiftDate);
+    return bookings.filter(b =>
+      b.status !== 'Cancelled' &&
+      b.isAdvanceBooking &&
+      Number(b.advanceAmount) > 0 &&
+      normalizeDate(b.advanceDate) === targetDate &&
+      normalizeDate(b.date) !== targetDate
+    );
+  }, [bookings, shiftDate]);
+
+  // Same-day PENDING advances: advance collected today for today's game, still Pending full balance (excluded from Overall Sale)
+  const sameDayPendingAdvances = useMemo(() => {
+    const targetDate = normalizeDate(shiftDate);
+    return shiftBookings.filter(b =>
+      b.status === 'Pending' &&
+      b.isAdvanceBooking &&
+      Number(b.advanceAmount) > 0 &&
+      normalizeDate(b.advanceDate) === targetDate
+    );
+  }, [shiftBookings, shiftDate]);
+
+  const advanceExcessByMethod = useMemo(() => {
+    const totals = {
+      Cash: 0,
+      Card: 0,
+      'UPI-New Pay': 0,
+      total: 0
+    };
+    [...advancesReceivedToday, ...sameDayPendingAdvances].forEach(b => {
+      const advMap = getBookingAdvancePaymentsMap(b);
+      Object.entries(advMap).forEach(([m, amt]) => {
+        if (amt > 0) {
+          totals[m] = (totals[m] || 0) + amt;
+          totals.total += amt;
+        }
+      });
+    });
+    return totals;
+  }, [advancesReceivedToday, sameDayPendingAdvances]);
+
+  // 2. Game Day (Confirmed): game played today (date === shiftDate) whose advance was paid on an earlier/other date
+  const advancesAdjustedToday = useMemo(() => {
+    const targetDate = normalizeDate(shiftDate);
+    return shiftBookings.filter(b =>
+      b.status === 'Confirmed' &&
+      b.isAdvanceBooking &&
+      Number(b.advanceAmount) > 0 &&
+      normalizeDate(b.advanceDate) !== targetDate
+    );
+  }, [shiftBookings, shiftDate]);
+
+  // Game Day (Pending): game on shiftDate with prior-day advance, awaiting remaining balance settlement (excluded from Overall Sale & Short Adjusted)
+  const pendingSettlementToday = useMemo(() => {
+    const targetDate = normalizeDate(shiftDate);
+    return shiftBookings.filter(b =>
+      b.status === 'Pending' &&
+      b.isAdvanceBooking &&
+      Number(b.advanceAmount) > 0 &&
+      normalizeDate(b.advanceDate) !== targetDate
+    );
+  }, [shiftBookings, shiftDate]);
+
+  const advanceShortByMethod = useMemo(() => {
+    const totals = {
+      Cash: 0,
+      Card: 0,
+      'UPI-New Pay': 0,
+      total: 0
+    };
+    advancesAdjustedToday.forEach(b => {
+      const advMap = getBookingAdvancePaymentsMap(b);
+      Object.entries(advMap).forEach(([m, amt]) => {
+        if (amt > 0) {
+          totals[m] = (totals[m] || 0) + amt;
+          totals.total += amt;
+        }
+      });
+    });
+    return totals;
+  }, [advancesAdjustedToday]);
+
+  const totalAdvanceShortToday = advanceShortByMethod.total;
+
+  // 3. Same-Day Confirmed Advances: both advanceDate and game date are shiftDate, and full bill is settled (Confirmed)
+  const sameDayAdvances = useMemo(() => {
+    const targetDate = normalizeDate(shiftDate);
+    return shiftBookings.filter(b =>
+      b.status === 'Confirmed' &&
+      b.isAdvanceBooking &&
+      Number(b.advanceAmount) > 0 &&
+      normalizeDate(b.advanceDate) === targetDate
+    );
+  }, [shiftBookings, shiftDate]);
+
+  const advanceDisplayEntries = useMemo(() => {
+    return [
+      ...advancesReceivedToday.map(b => ({ booking: b, kind: 'EXCESS_TODAY' })),
+      ...sameDayPendingAdvances.map(b => ({ booking: b, kind: 'SAME_DAY_PENDING' })),
+      ...pendingSettlementToday.map(b => ({ booking: b, kind: 'PENDING_SETTLEMENT' })),
+      ...advancesAdjustedToday.map(b => ({ booking: b, kind: 'SHORT_ADJUSTED' })),
+      ...sameDayAdvances.map(b => ({ booking: b, kind: 'SAME_DAY' }))
+    ];
+  }, [advancesReceivedToday, sameDayPendingAdvances, pendingSettlementToday, advancesAdjustedToday, sameDayAdvances]);
+
   // --- COMBINED SHIFT PAYMENT METHOD BREAKDOWN ---
   const paymentBreakdown = useMemo(() => {
+    const targetDate = normalizeDate(shiftDate);
     const totals = {
       Cash: 0,
       Card: 0,
@@ -400,22 +646,13 @@ export const ClosingReportDashboard = ({
     };
 
     shiftBookings.forEach(b => {
-      if (b.status === 'Confirmed' && b.payments) {
-        Object.keys(totals).forEach(method => {
-          let val = Number(b.payments[method]) || 0;
-          if (!val && method === 'Razorpay (Website Bookings)') {
-            val = Number(b.payments['Razorpay( website bookings)']) || Number(b.payments['Razorpay']) || 0;
-          }
-          if (!val && method === 'Activity Kids') {
-            val = Number(b.payments['Activity kids']) || 0;
-          }
-          totals[method] += val;
-        });
+      if (b.status === 'Confirmed') {
+        accumulateBookingPayments(totals, b, targetDate);
       }
     });
 
     return totals;
-  }, [shiftBookings]);
+  }, [shiftBookings, shiftDate]);
 
   // --- LASER SHOOTER CALCULATIONS ---
   const laserBookings = useMemo(() => {
@@ -424,6 +661,7 @@ export const ClosingReportDashboard = ({
 
   // --- PURE LASER SHOOTER PAYMENT BREAKDOWN ---
   const laserPaymentBreakdown = useMemo(() => {
+    const targetDate = normalizeDate(shiftDate);
     const totals = {
       Cash: 0,
       Card: 0,
@@ -434,22 +672,11 @@ export const ClosingReportDashboard = ({
     };
 
     laserBookings.forEach(b => {
-      if (b.payments) {
-        Object.keys(totals).forEach(method => {
-          let val = Number(b.payments[method]) || 0;
-          if (!val && method === 'Razorpay (Website Bookings)') {
-            val = Number(b.payments['Razorpay( website bookings)']) || Number(b.payments['Razorpay']) || 0;
-          }
-          if (!val && method === 'Activity Kids') {
-            val = Number(b.payments['Activity kids']) || 0;
-          }
-          totals[method] += val;
-        });
-      }
+      accumulateBookingPayments(totals, b, targetDate);
     });
 
     return totals;
-  }, [laserBookings]);
+  }, [laserBookings, shiftDate]);
 
   // Helper: Only pure complimentary games (kids under 5/6 with 0 payment) use complimentary game session logic.
   // Bookings with custom notes/discounts and customer details count normally as sessions!
@@ -573,6 +800,7 @@ export const ClosingReportDashboard = ({
 
   // --- PURE ESCAPE TIME PAYMENT BREAKDOWN ---
   const escapePaymentBreakdown = useMemo(() => {
+    const targetDate = normalizeDate(shiftDate);
     const totals = {
       Cash: 0,
       Card: 0,
@@ -583,22 +811,11 @@ export const ClosingReportDashboard = ({
     };
 
     escapeBookings.forEach(b => {
-      if (b.payments) {
-        Object.keys(totals).forEach(method => {
-          let val = Number(b.payments[method]) || 0;
-          if (!val && method === 'Razorpay (Website Bookings)') {
-            val = Number(b.payments['Razorpay( website bookings)']) || Number(b.payments['Razorpay']) || 0;
-          }
-          if (!val && method === 'Activity Kids') {
-            val = Number(b.payments['Activity kids']) || 0;
-          }
-          totals[method] += val;
-        });
-      }
+      accumulateBookingPayments(totals, b, targetDate);
     });
 
     return totals;
-  }, [escapeBookings]);
+  }, [escapeBookings, shiftDate]);
 
   const getRoomStats = (roomNamePattern) => {
     const patterns = Array.isArray(roomNamePattern) ? roomNamePattern : [roomNamePattern];
@@ -736,9 +953,9 @@ export const ClosingReportDashboard = ({
       worldWarBunker: []
     };
 
-    // 1. Process Bookings with Discounts, Custom Notes, or Online Payments (District / Razorpay / Activity Kids)
+    // 1. Process Confirmed Bookings with Discounts, Custom Notes, or Online Payments (Pending bookings stay excluded until settled)
     const relevantBookings = shiftBookings.filter(b => 
-      b.status !== 'Cancelled' && (
+      b.status === 'Confirmed' && (
         (b.offerId && b.offerId !== 'none') ||
         Boolean(b.referencePerson) ||
         Boolean(b.customNote && b.customNote.trim()) ||
@@ -1126,6 +1343,49 @@ export const ClosingReportDashboard = ({
     const escapeExcessVal = formatExcessValue(activeExcess.escape !== undefined ? activeExcess.escape : (activeExcess.lab || ''));
     const staffNameUpper = (staffNameOverride || staffName || 'AASHUTOSH').trim().toUpperCase();
 
+    let advanceNoteBlock = '';
+    if (advancesReceivedToday.length > 0 || sameDayPendingAdvances.length > 0 || advancesAdjustedToday.length > 0) {
+      const sections = ['*ADVANCE BOOKING NOTE*'];
+
+      if (advancesReceivedToday.length > 0 || sameDayPendingAdvances.length > 0) {
+        const receivedEntries = [...advancesReceivedToday, ...sameDayPendingAdvances];
+        const groupedReceived = groupAdvanceBookings(receivedEntries);
+        const headerLabel = advancesReceivedToday.length > 0 && sameDayPendingAdvances.length > 0
+          ? 'Advances Received Today (Future & Pending Bookings):'
+          : advancesReceivedToday.length > 0
+            ? 'Advances Received Today (Future Bookings):'
+            : 'Pending Advances Received Today (Not in Overall Sale):';
+        const lines = [headerLabel];
+        groupedReceived.forEach((g) => {
+          lines.push(
+            `- *${g.customerName}*${g.phone ? ` (${g.phone})` : ''}: *${g.games.join(', ')}* | Game Date: *${g.gameDateFormatted}* | Advance Paid Today (${g.advanceDateFormatted}): *₹${g.advancePaid.toLocaleString()}/-* via ${g.methodSummary}`
+          );
+        });
+        const excessParts = [];
+        if (advanceExcessByMethod.Cash > 0) excessParts.push(`Cash ₹${advanceExcessByMethod.Cash.toLocaleString()}`);
+        if (advanceExcessByMethod.Card > 0) excessParts.push(`Card ₹${advanceExcessByMethod.Card.toLocaleString()}`);
+        if (advanceExcessByMethod['UPI-New Pay'] > 0) excessParts.push(`UPI ₹${advanceExcessByMethod['UPI-New Pay'].toLocaleString()}`);
+        lines.push(`Today's Closing Excess (Not in Overall Sale): ${excessParts.join(', ')}`);
+        sections.push(lines.join('\n'));
+      }
+
+      if (advancesAdjustedToday.length > 0) {
+        const groupedAdjusted = groupAdvanceBookings(advancesAdjustedToday);
+        const earlierDatesList = Array.from(new Set(groupedAdjusted.map((g) => g.advanceDateFormatted).filter(Boolean)));
+        const earlierDatesLabel = earlierDatesList.length > 0 ? earlierDatesList.join(', ') : 'earlier date';
+        const lines = [`Advances Adjusted Today (Paid on ${earlierDatesLabel}):`];
+        groupedAdjusted.forEach((g) => {
+          lines.push(
+            `- *${g.customerName}*${g.phone ? ` (${g.phone})` : ''}: *${g.games.join(', ')}* (${g.gameDateFormatted}) | Advance Paid Earlier (${g.advanceDateFormatted}): *₹${g.advancePaid.toLocaleString()}/-* via ${g.methodSummary}${g.gameDayCollected > 0 ? ` | Balance Collected Today: ₹${g.gameDayCollected.toLocaleString()}/-` : ''}`
+          );
+        });
+        lines.push(`Today's Short Adjusted from Overall Sale: ₹${totalAdvanceShortToday.toLocaleString()}/- (Collected in Advance on ${earlierDatesLabel})`);
+        sections.push(lines.join('\n'));
+      }
+
+      advanceNoteBlock = `\n\n${sections.join('\n\n')}`;
+    }
+
     return `*${formattedDate}*
 
 *LASER SHOOTER SALES*
@@ -1185,7 +1445,7 @@ No of sessions:- *${pad2(worldWarBunkerStats.sessions)}*
 Total games :- *${pad2(worldWarBunkerStats.games)}*
 Total sale:- ₹${worldWarBunkerStats.sale.toLocaleString()}/-
 Complementary game: *${pad2(worldWarBunkerStats.complCount)}*
-${worldWarBunkerNotesText}
+${worldWarBunkerNotesText}${advanceNoteBlock}
 
 
 *Overall sale*:- *₹${overallSale.toLocaleString()}/-*
@@ -1210,7 +1470,12 @@ ${worldWarBunkerNotesText}
     spyStats,
     worldWarBunkerStats,
     overallSale,
-    staffName
+    staffName,
+    advancesReceivedToday,
+    sameDayPendingAdvances,
+    advancesAdjustedToday,
+    advanceExcessByMethod,
+    totalAdvanceShortToday
   ]);
 
   const generatedWhatsAppReport = useMemo(() => buildWhatsAppReport(), [buildWhatsAppReport]);
@@ -1218,7 +1483,9 @@ ${worldWarBunkerNotesText}
   const activeReportText = isManualEditMode ? customReportText : generatedWhatsAppReport;
 
   const copyReportToClipboard = (text) => {
-    navigator.clipboard.writeText(text);
+    try {
+      navigator.clipboard?.writeText(text)?.catch(() => {});
+    } catch (_) {}
     setCopiedReport(true);
     setTimeout(() => setCopiedReport(false), 2500);
   };
@@ -1654,29 +1921,263 @@ ${worldWarBunkerNotesText}
 
       {/* Payment Methods Breakdown Card */}
       <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-md space-y-4">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
           <div className="flex items-center gap-2">
             <Coins className="w-5 h-5 text-emerald-600" />
             <h2 className="text-base font-extrabold text-slate-900 tracking-tight">Shift Payment Breakdown</h2>
           </div>
-          <span className="text-xs font-mono font-bold text-slate-500">
-            All Channels
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {(advancesReceivedToday.length > 0 || sameDayPendingAdvances.length > 0 || advancesAdjustedToday.length > 0) && (
+              <>
+                <span className="text-xs font-mono font-bold px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
+                  Game Sales Only: ₹{overallSale.toLocaleString()}
+                </span>
+                <span className="text-xs font-mono font-extrabold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
+                  Total Collected Today (Games + Advances): ₹{(Object.values(paymentBreakdown).reduce((a, b) => a + b, 0) + advanceExcessByMethod.total).toLocaleString()}
+                </span>
+              </>
+            )}
+            <span className="text-xs font-mono font-bold text-slate-500">
+              All Channels
+            </span>
+          </div>
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-          {Object.entries(paymentBreakdown).map(([method, amount]) => (
-            <div key={method} className="bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-1">
-              <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block truncate">
-                {method}
-              </span>
-              <span className="text-base font-extrabold text-slate-900 font-mono block">
-                ₹{amount.toLocaleString()}
-              </span>
-            </div>
-          ))}
+          {Object.entries(paymentBreakdown).map(([method, amount]) => {
+            const methodExcess = (advancesReceivedToday.length > 0 || sameDayPendingAdvances.length > 0) ? (advanceExcessByMethod[method] || 0) : 0;
+            const methodShort = advancesAdjustedToday.length > 0 ? (advanceShortByMethod[method] || 0) : 0;
+            return (
+              <div key={method} className="bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-1.5">
+                <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block truncate">
+                  {method}
+                </span>
+                <span className="text-base font-extrabold text-slate-900 font-mono block">
+                  ₹{amount.toLocaleString()}
+                </span>
+                {methodExcess > 0 && (
+                  <span className="text-[10px] font-extrabold text-emerald-800 bg-emerald-100/90 border border-emerald-200 px-2 py-0.5 rounded-lg block leading-tight">
+                    +₹{methodExcess.toLocaleString()} {advancesReceivedToday.length > 0 ? 'Advance Excess Today (for future booking)' : 'Pending Advance Collected Today'}
+                  </span>
+                )}
+                {methodShort > 0 && (
+                  <span className="text-[10px] font-extrabold text-amber-900 bg-amber-100/90 border border-amber-200 px-2 py-0.5 rounded-lg block leading-tight">
+                    Advance Short Adjusted: -₹{methodShort.toLocaleString()} (paid on earlier date)
+                  </span>
+                )}
+              </div>
+            );
+          })}
         </div>
+
+        {(advancesReceivedToday.length > 0 || sameDayPendingAdvances.length > 0 || advancesAdjustedToday.length > 0) && (
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 text-xs">
+            {(advancesReceivedToday.length > 0 || sameDayPendingAdvances.length > 0) && (
+              <span className="px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 font-bold">
+                {advancesReceivedToday.length > 0 ? 'Advance Excess Today' : 'Pending Advance Collected Today'}: +₹{advanceExcessByMethod.total.toLocaleString()} (not included in today&apos;s Game Sales)
+              </span>
+            )}
+            {advancesAdjustedToday.length > 0 && (
+              <span className="px-3 py-1.5 rounded-xl bg-cyan-50 border border-cyan-200 text-cyan-950 font-bold">
+                Collected Today (₹{Object.values(paymentBreakdown).reduce((a, b) => a + b, 0).toLocaleString()}) + Prior Advance Adjusted (₹{totalAdvanceShortToday.toLocaleString()}) = ₹{(Object.values(paymentBreakdown).reduce((a, b) => a + b, 0) + totalAdvanceShortToday).toLocaleString()} (Game Sales Total: ₹{overallSale.toLocaleString()})
+              </span>
+            )}
+          </div>
+        )}
       </div>
+
+      {/* Dedicated Advance Bookings & Payment Proofs Panel (for Night Closing Staff) */}
+      {advanceDisplayEntries.length > 0 && (
+        <div className="bg-white rounded-2xl p-6 border border-emerald-200 shadow-md space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-100 pb-3">
+            <div className="flex items-center gap-2">
+              <CreditCard className="w-5 h-5 text-emerald-600" />
+              <div>
+                <h2 className="text-base font-extrabold text-slate-900 tracking-tight">
+                  Advance Bookings &amp; Payment Proofs
+                </h2>
+                <p className="text-[11px] text-slate-500 font-medium">
+                  Advance excess received today, prior advances adjusted today, and Card/UPI UTR proofs
+                </p>
+              </div>
+            </div>
+            <span className="text-xs font-mono font-extrabold px-3 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
+              {advanceDisplayEntries.length} Advance {advanceDisplayEntries.length === 1 ? 'Entry' : 'Entries'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            {advanceDisplayEntries.map(({ booking: b, kind }) => {
+              const advMap = getBookingAdvancePaymentsMap(b);
+              const advMethodSummary = formatAdvanceMethodSummary(b);
+              const advAmt = Number(b.advanceAmount) || 0;
+              const totalBill = Number(b.totalAmount) || 0;
+              const gameDayPaid = sumBookingPayments(b.payments);
+              const balanceDue = Math.max(0, totalBill - advAmt - gameDayPaid);
+              const isCardOrUpi = (advMap.Card || 0) > 0 || (advMap['UPI-New Pay'] || 0) > 0;
+              const custTotals = getCustomerDateTotals(bookings, b);
+
+              const badgeConfig = kind === 'EXCESS_TODAY'
+                ? {
+                    label: 'EXCESS TODAY (Paid for Future Game)',
+                    cls: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+                    cardCls: 'bg-emerald-50/40 border-emerald-200'
+                  }
+                : kind === 'SAME_DAY_PENDING'
+                  ? {
+                      label: 'PENDING • ADVANCE PAID TODAY',
+                      cls: 'bg-amber-100 text-amber-950 border-amber-300',
+                      cardCls: 'bg-amber-50/50 border-amber-300'
+                    }
+                  : kind === 'PENDING_SETTLEMENT'
+                    ? {
+                        label: `PENDING BALANCE SETTLEMENT (₹${advAmt.toLocaleString()} Adv Paid • ₹${balanceDue.toLocaleString()} Due — Not in Total Sale yet)`,
+                        cls: 'bg-amber-100 text-amber-950 border-amber-300',
+                        cardCls: 'bg-amber-50/50 border-amber-300'
+                      }
+                    : kind === 'SHORT_ADJUSTED'
+                      ? {
+                          label: 'SHORT ADJUSTED (Advance Paid Earlier)',
+                          cls: 'bg-cyan-100 text-cyan-950 border-cyan-300',
+                          cardCls: 'bg-cyan-50/40 border-cyan-200'
+                        }
+                      : {
+                          label: 'SAME-DAY ADVANCE',
+                          cls: 'bg-indigo-100 text-indigo-900 border-indigo-300',
+                          cardCls: 'bg-indigo-50/40 border-indigo-200'
+                        };
+
+              const isPendingSettlementEntry = kind === 'PENDING_SETTLEMENT' || kind === 'SAME_DAY_PENDING';
+
+              return (
+                <div
+                  key={`${kind}_${b.id}`}
+                  className={`p-4 rounded-xl border ${badgeConfig.cardCls} flex flex-col justify-between gap-3`}
+                >
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className={`text-[10px] font-black px-2.5 py-1 rounded-xl sm:rounded-full border uppercase tracking-wide leading-snug ${badgeConfig.cls}`}>
+                        {badgeConfig.label}
+                      </span>
+                      <span className="text-[11px] font-mono font-bold text-slate-500">
+                        {b.venue}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="text-sm font-black text-slate-900">
+                            {(b.customerName || 'GUEST').toUpperCase()}
+                          </p>
+                          {custTotals.totalAdvancePaid > 0 && (
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-black border ${
+                              custTotals.remainingLeftToCollect > 0
+                                ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                : 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                            }`}>
+                              Total Adv: ₹{custTotals.totalAdvancePaid.toLocaleString()} • Left: ₹{custTotals.remainingLeftToCollect.toLocaleString()}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs font-semibold text-slate-600">
+                          {b.phone || 'No Phone'} • <span className="font-bold text-slate-800">{b.gameName || b.gameId || 'Game'}</span>
+                        </p>
+                      </div>
+                      <div className="text-right text-[11px] font-semibold text-slate-600">
+                        <div>Booking Date: <span className="font-mono font-bold text-slate-900">{formatDateDDMMYYYY(b.date)}</span></div>
+                        <div>Advance Date: <span className="font-mono font-bold text-slate-900">{formatDateDDMMYYYY(b.advanceDate)}</span></div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
+                      <div className="bg-white p-2 rounded-lg border border-slate-200">
+                        <span className="text-[10px] font-bold text-slate-500 uppercase block">Total Bill</span>
+                        <span className="text-xs font-mono font-black text-slate-900">₹{totalBill.toLocaleString()}</span>
+                      </div>
+                      <div className="bg-white p-2 rounded-lg border border-slate-200">
+                        <span className="text-[10px] font-bold text-slate-500 uppercase block">Advance Paid</span>
+                        <span className="text-xs font-mono font-black text-emerald-700">₹{advAmt.toLocaleString()}</span>
+                      </div>
+                      <div className="bg-white p-2 rounded-lg border border-slate-200">
+                        <span className="text-[10px] font-bold text-slate-500 uppercase block">Game-Day Paid</span>
+                        <span className="text-xs font-mono font-black text-slate-900">₹{gameDayPaid.toLocaleString()}</span>
+                      </div>
+                      <div className="bg-white p-2 rounded-lg border border-slate-200">
+                        <span className="text-[10px] font-bold text-slate-500 uppercase block">Balance Due</span>
+                        <span className={`text-xs font-mono font-black ${balanceDue > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                          ₹{balanceDue.toLocaleString()}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 font-bold text-slate-800">
+                        Method: {advMethodSummary}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Proof Thumbnail or Settle / Upload Trigger */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/70">
+                    {b.advanceProofImage ? (
+                      <button
+                        type="button"
+                        onClick={() => setProofPreviewModal({
+                          image: b.advanceProofImage,
+                          customerName: (b.customerName || 'GUEST').toUpperCase(),
+                          phone: b.phone || '',
+                          gameName: b.gameName || b.gameId || 'Game',
+                          method: advMethodSummary,
+                          utr: b.advanceUtrLast4 || '',
+                          amount: advAmt,
+                          advanceDate: formatDateDDMMYYYY(b.advanceDate),
+                          gameDate: formatDateDDMMYYYY(b.date)
+                        })}
+                        className="flex items-center gap-2.5 p-1.5 pr-3 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl transition-all cursor-pointer group"
+                      >
+                        <img
+                          src={b.advanceProofImage}
+                          alt={`UTR Proof for ${b.customerName || 'Guest'}`}
+                          className="w-10 h-10 rounded-lg object-cover border border-slate-200"
+                        />
+                        <span className="text-xs font-extrabold text-cyan-700 group-hover:text-cyan-900 flex items-center gap-1">
+                          <ZoomIn className="w-3.5 h-3.5" />
+                          View Payment Proof
+                        </span>
+                      </button>
+                    ) : (
+                      <span className="text-[11px] font-semibold text-slate-500">
+                        {isCardOrUpi ? 'No payment screenshot uploaded' : 'Cash advance (no screenshot required)'}
+                      </span>
+                    )}
+
+                    {onEditBooking && (isPendingSettlementEntry || (isCardOrUpi && !b.advanceProofImage)) && (
+                      <button
+                        type="button"
+                        onClick={() => onEditBooking(b)}
+                        className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-[11px] font-extrabold flex items-center gap-1 shadow-xs transition-colors cursor-pointer"
+                      >
+                        {isPendingSettlementEntry ? (
+                          <>
+                            <Edit3 className="w-3.5 h-3.5" />
+                            <span>Settle / Upload Proof</span>
+                          </>
+                        ) : (
+                          <>
+                            <Camera className="w-3.5 h-3.5" />
+                            <span>Upload / Edit Proof</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Missing Reference Person Warning Banner */}
       {missingRefWarnings.length > 0 && (
@@ -2895,6 +3396,17 @@ ${worldWarBunkerNotesText}
                       </span>
                     )}
                   </div>
+
+                  {(advanceExcessByMethod.Cash > 0 || advanceShortByMethod.Cash > 0) && (
+                    <div className="p-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 text-[11px] font-bold text-emerald-950 space-y-0.5">
+                      {advanceExcessByMethod.Cash > 0 && (
+                        <div>+₹{advanceExcessByMethod.Cash.toLocaleString()} Cash Advance Excess Today (for future booking)</div>
+                      )}
+                      {advanceShortByMethod.Cash > 0 && (
+                        <div className="text-amber-900">Cash Advance Short Adjusted: -₹{advanceShortByMethod.Cash.toLocaleString()} (paid on earlier date)</div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {excessPromptModal.step === 'ask' ? (
@@ -3051,6 +3563,58 @@ ${worldWarBunkerNotesText}
         isPureComplimentary={isPureComplimentary}
         isStaffGame={isStaffGame}
       />
+
+      {/* Full-Size Advance Payment Proof Lightbox Modal */}
+      {proofPreviewModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4"
+          onClick={() => setProofPreviewModal(null)}
+        >
+          <div
+            className="bg-slate-900 text-white rounded-3xl max-w-2xl w-full p-5 shadow-2xl border border-slate-700 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
+              <div>
+                <h3 className="text-base font-black text-white flex items-center gap-2">
+                  <Camera className="w-4 h-4 text-emerald-400" />
+                  <span>Advance Payment Proof — {proofPreviewModal.customerName}</span>
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5 font-medium">
+                  {proofPreviewModal.gameName} • ₹{Number(proofPreviewModal.amount || 0).toLocaleString()} via {proofPreviewModal.method}
+                  {proofPreviewModal.utr ? ` (UTR: ****${proofPreviewModal.utr})` : ''} • Adv: {proofPreviewModal.advanceDate} → Game: {proofPreviewModal.gameDate}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setProofPreviewModal(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+                aria-label="Close payment proof viewer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-slate-950 rounded-2xl p-3 border border-slate-800 flex items-center justify-center">
+              <img
+                src={proofPreviewModal.image}
+                alt={`Advance payment proof for ${proofPreviewModal.customerName}`}
+                className="max-h-[70vh] w-auto rounded-xl object-contain"
+              />
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setProofPreviewModal(null)}
+                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer"
+              >
+                Close Preview
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
     </div>
   );

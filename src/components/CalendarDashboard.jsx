@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { VENUES, VENUE_DETAILS, getOperatingHours, getLocalDateString } from '../config/venueData';
 import { getGameCategoryLabel } from '../utils/pricingEngine';
+import { formatAdvanceMethodSummary, getCustomerDateTotals } from '../utils/advanceCarryForward';
 import { 
   Calendar as CalendarIcon, 
   ChevronLeft, 
@@ -21,7 +22,8 @@ import {
   Lock,
   Gamepad2,
   Eye,
-  EyeOff
+  EyeOff,
+  X
 } from 'lucide-react';
 
 export const CalendarDashboard = ({ 
@@ -36,6 +38,7 @@ export const CalendarDashboard = ({
   const [selectedDate, setSelectedDate] = useState(() => getLocalDateString());
   const [gameFilter, setGameFilter] = useState('ALL');
   const [showFullDaySlots, setShowFullDaySlots] = useState(false);
+  const [previewProofBooking, setPreviewProofBooking] = useState(null);
   const [, setRateOverrideTick] = useState(0);
   const [nowState, setNowState] = useState(() => {
     const now = new Date();
@@ -64,6 +67,15 @@ export const CalendarDashboard = ({
     window.addEventListener('crm_price_override_updated', handleOverrideUpdate);
     return () => window.removeEventListener('crm_price_override_updated', handleOverrideUpdate);
   }, []);
+
+  useEffect(() => {
+    if (!previewProofBooking) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setPreviewProofBooking(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [previewProofBooking]);
 
   const { todayStr, nowMinutes } = nowState;
   const isFutureDate = Boolean(selectedDate && selectedDate > todayStr);
@@ -549,6 +561,20 @@ export const CalendarDashboard = ({
                     slotBookings.map((b) => {
                       const isEscape = b.venue === VENUES.ESCAPE_TIME;
                       const isPending = b.status === 'Pending';
+                      const advNum = Number(b.advanceAmount);
+                      const isAdvance = Boolean(b.isAdvanceBooking && Number.isFinite(advNum) && advNum > 0);
+                      const advanceAmt = isAdvance ? Math.max(0, advNum) : 0;
+                      const gameDayPaid = Object.values(b.payments || {}).reduce((sum, val) => {
+                        const n = Number(val);
+                        return sum + (Number.isFinite(n) && n > 0 ? n : 0);
+                      }, 0);
+                      const billAmt = Number.isFinite(Number(b.totalAmount))
+                        ? Number(b.totalAmount)
+                        : (Number.isFinite(Number(b.baseTotal)) ? Number(b.baseTotal) : 0);
+                      const balanceDue = Math.max(0, billAmt - advanceAmt - gameDayPaid);
+                      const advSummary = isAdvance ? formatAdvanceMethodSummary(b) : '';
+                      const custTotals = getCustomerDateTotals(bookings, b);
+                      const showCustAdvBadge = custTotals.totalAdvancePaid > 0;
 
                       return (
                         <div
@@ -585,13 +611,66 @@ export const CalendarDashboard = ({
                           </div>
 
                           <div>
-                            <div className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
-                              {b.customerName}
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
+                                {b.customerName}
+                              </span>
+                              {showCustAdvBadge && (
+                                <span className={`px-1.5 py-0.5 rounded-full text-[9px] sm:text-[10px] font-mono font-black border whitespace-nowrap ${
+                                  custTotals.remainingLeftToCollect > 0
+                                    ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                    : 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                                }`}>
+                                  Adv: ₹{custTotals.totalAdvancePaid.toLocaleString()} • Left: ₹{custTotals.remainingLeftToCollect.toLocaleString()}
+                                </span>
+                              )}
                             </div>
                             <div className="text-xs text-slate-600 font-mono font-medium mt-0.5">
                               {b.phone}
                             </div>
                           </div>
+
+                          {isAdvance && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {isPending ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onEditBooking(b);
+                                  }}
+                                  className="text-left inline-flex flex-col gap-0.5 text-[10px] sm:text-[11px] font-mono font-extrabold px-2.5 py-1 rounded-lg border bg-amber-200/80 hover:bg-amber-200 text-amber-950 border-amber-400 transition-colors cursor-pointer"
+                                  title="Click to collect remaining balance"
+                                >
+                                  <span>
+                                    PENDING • ADV ₹{advanceAmt.toLocaleString()} ({advSummary})
+                                  </span>
+                                  <span className="text-[10px] font-bold text-amber-900">
+                                    Bal Due: ₹{balanceDue.toLocaleString()} • Click PENDING to settle
+                                  </span>
+                                </button>
+                              ) : (
+                                <div className="inline-flex items-center gap-1 text-[10px] sm:text-[11px] font-mono font-extrabold px-2 py-0.5 rounded-lg border bg-emerald-100 text-emerald-950 border-emerald-300">
+                                  <span>
+                                    ADVANCE: ₹{advanceAmt.toLocaleString()} Paid ({advSummary}) • Bal: ₹{balanceDue.toLocaleString()}
+                                  </span>
+                                </div>
+                              )}
+                              {b.advanceProofImage && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setPreviewProofBooking(b);
+                                  }}
+                                  className="inline-flex items-center gap-1 text-[10px] font-mono font-black px-2 py-0.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 transition-colors"
+                                  title="View advance payment screenshot"
+                                >
+                                  <span>📷 Proof</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
 
                           {b.offerId && b.offerId !== 'none' && (
                             <div className="flex flex-wrap items-center gap-1.5">
@@ -655,6 +734,38 @@ export const CalendarDashboard = ({
         </div>
 
       </div>
+
+      {/* Advance Payment Proof Preview Modal */}
+      {previewProofBooking && previewProofBooking.advanceProofImage && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPreviewProofBooking(null);
+          }}
+        >
+          <div className="max-w-2xl w-full bg-slate-900 border border-slate-700 rounded-2xl p-4 space-y-3 shadow-2xl">
+            <div className="flex items-center justify-between gap-2 text-white">
+              <div className="text-xs sm:text-sm font-bold">
+                Advance Payment Proof — {previewProofBooking.customerName} (₹{(Number(previewProofBooking.advanceAmount) || 0).toLocaleString()} via {previewProofBooking.advanceMethod}
+                {previewProofBooking.advanceUtrLast4 ? ` • ****${previewProofBooking.advanceUtrLast4}` : ''})
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewProofBooking(null)}
+                className="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600"
+                aria-label="Close proof preview"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <img
+              src={previewProofBooking.advanceProofImage}
+              alt="Advance payment screenshot"
+              className="w-full max-h-[75vh] object-contain rounded-xl bg-slate-950"
+            />
+          </div>
+        </div>
+      )}
 
     </div>
   );

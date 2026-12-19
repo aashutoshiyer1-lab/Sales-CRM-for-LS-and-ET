@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { VENUES, PAYMENT_METHODS, OFFERS, REFERENCES, VENUE_DETAILS, getLocalDateString } from '../config/venueData';
 import { getGameCategoryLabel, getBookingCategory } from '../utils/pricingEngine';
+import { getBookingAdvancePaymentsMap, formatAdvanceMethodSummary, getCustomerDateTotals } from '../utils/advanceCarryForward';
 import { 
   BarChart3, 
   Calendar as CalendarIcon, 
@@ -49,6 +50,16 @@ export const SalesDashboard = ({
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [copied, setCopied] = useState(false);
   const [highlightedBookingId, setHighlightedBookingId] = useState(null);
+  const [previewProofBooking, setPreviewProofBooking] = useState(null);
+  const [todayKey, setTodayKey] = useState(() => getLocalDateString());
+
+  useEffect(() => {
+    const interval = setInterval(() => {
+      const latest = getLocalDateString();
+      setTodayKey((prev) => (prev !== latest ? latest : prev));
+    }, 60000);
+    return () => clearInterval(interval);
+  }, []);
 
   // Column Filter States
   const [selectedOfferFilter, setSelectedOfferFilter] = useState('ALL');
@@ -61,9 +72,17 @@ export const SalesDashboard = ({
 
   const tableRef = useRef(null);
 
+  useEffect(() => {
+    if (!previewProofBooking) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setPreviewProofBooking(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [previewProofBooking]);
+
   const isFutureCustomDate = dateRangeMode === 'CUSTOM' && (() => {
-    const todayStr = getLocalDateString();
-    return Boolean((customStartDate && customStartDate > todayStr) || (customEndDate && customEndDate > todayStr));
+    return Boolean((customStartDate && customStartDate > todayKey) || (customEndDate && customEndDate > todayKey));
   })();
 
   // 5-minute idle auto-return to Today when viewing future custom dates
@@ -175,7 +194,7 @@ export const SalesDashboard = ({
       startOfLastMonthStr,
       endOfLastMonthStr
     };
-  }, []);
+  }, [todayKey]);
 
   // Filter Bookings
   const filteredBookings = useMemo(() => {
@@ -214,7 +233,10 @@ export const SalesDashboard = ({
         const ref = (b.referencePerson || '').toLowerCase();
         const note = (b.customNote || b.customDiscountReason || '').toLowerCase();
         const offer = (b.offerName || '').toLowerCase();
-        if (!name.includes(q) && !phone.includes(q) && !game.includes(q) && !ref.includes(q) && !note.includes(q) && !offer.includes(q)) {
+        const utr = (b.advanceUtrLast4 || '').toLowerCase();
+        const cardUtr = (b.advanceCardUtrLast4 || '').toLowerCase();
+        const upiUtr = (b.advanceUpiUtrLast4 || '').toLowerCase();
+        if (!name.includes(q) && !phone.includes(q) && !game.includes(q) && !ref.includes(q) && !note.includes(q) && !offer.includes(q) && !utr.includes(q) && !cardUtr.includes(q) && !upiUtr.includes(q)) {
           return false;
         }
       }
@@ -300,12 +322,17 @@ export const SalesDashboard = ({
       // 7. Payment Method Filter
       if (selectedPaymentFilter !== 'ALL') {
         const p = b.payments || {};
+        const advMap = getBookingAdvancePaymentsMap(b);
         if (selectedPaymentFilter === 'Cash') {
-          if (Number(p.Cash || 0) <= 0) return false;
+          if (Number(p.Cash || 0) <= 0 && Number(advMap.Cash || 0) <= 0) return false;
         } else if (selectedPaymentFilter === 'Card') {
-          if (Number(p.Card || 0) <= 0) return false;
+          if (Number(p.Card || 0) <= 0 && Number(advMap.Card || 0) <= 0) return false;
         } else if (selectedPaymentFilter === 'UPI-New Pay') {
-          if (Number(p['UPI-New Pay'] || 0) <= 0 && Number(p['UPI/New Pay'] || 0) <= 0) return false;
+          if (
+            Number(p['UPI-New Pay'] || 0) <= 0 &&
+            Number(p['UPI/New Pay'] || 0) <= 0 &&
+            Number(advMap['UPI-New Pay'] || 0) <= 0
+          ) return false;
         } else if (selectedPaymentFilter === 'Prepaid by District') {
           const amt = Number(p['Prepaid by District'] || 0) + Number(p['Prepaid by district'] || 0);
           if (amt <= 0 && b.offerId !== 'district_app') return false;
@@ -387,8 +414,41 @@ export const SalesDashboard = ({
     });
     const pendingGamesCount = allPendingInVenue.length;
 
-    // Expected revenue and players from pending games
-    const pendingRevenue = pendingInFilter.reduce((sum, b) => sum + (Number(b.totalAmount) || Number(b.baseTotal) || 0), 0);
+    // Pending advance tracking (excluded from Confirmed Total Revenue / Returns until 100% settled)
+    const pendingAdvanceBookings = pendingInFilter.filter(
+      (b) => b.isAdvanceBooking && Number(b.advanceAmount) > 0
+    );
+    const pendingAdvanceByMethod = {
+      Cash: 0,
+      Card: 0,
+      'UPI-New Pay': 0,
+    };
+    let pendingAdvanceCollected = 0;
+    let pendingAdvanceBillTotal = 0;
+    let pendingAdvanceBalanceDue = 0;
+
+    pendingAdvanceBookings.forEach((b) => {
+      const advAmt = Number(b.advanceAmount) || 0;
+      const advMap = getBookingAdvancePaymentsMap(b);
+      const rowGameDayPaid = Object.values(b.payments || {}).reduce((s, v) => s + (Number(v) || 0), 0);
+      const rowTotal = Number(b.totalAmount) || Number(b.baseTotal) || 0;
+      pendingAdvanceCollected += advAmt;
+      pendingAdvanceBillTotal += rowTotal;
+      pendingAdvanceBalanceDue += Math.max(0, rowTotal - advAmt - rowGameDayPaid);
+      Object.entries(advMap).forEach(([method, amt]) => {
+        if (amt > 0 && pendingAdvanceByMethod[method] !== undefined) {
+          pendingAdvanceByMethod[method] += amt;
+        }
+      });
+    });
+
+    // Expected remaining revenue to collect across all pending games
+    const pendingRemainingBalanceDue = pendingInFilter.reduce((sum, b) => {
+      const rowTotal = Number(b.totalAmount) || Number(b.baseTotal) || 0;
+      const advAmt = (b.isAdvanceBooking && Number(b.advanceAmount) > 0) ? (Number(b.advanceAmount) || 0) : 0;
+      const rowGameDayPaid = Object.values(b.payments || {}).reduce((s, v) => s + (Number(v) || 0), 0);
+      return sum + Math.max(0, rowTotal - advAmt - rowGameDayPaid);
+    }, 0);
     const pendingPlayers = pendingInFilter.reduce((sum, b) => sum + (Number(b.paxCount) || 0), 0);
 
     const confirmedRevenue = confirmedBookings.reduce((sum, b) => sum + (Number(b.totalAmount) || 0), 0);
@@ -396,8 +456,9 @@ export const SalesDashboard = ({
     const confirmedGamesCount = confirmedBookings.filter(b => b.offerId !== 'complimentary').length;
     const complimentaryGamesCount = confirmedBookings.filter(b => b.offerId === 'complimentary').length;
 
-    // When in PENDING_ONLY mode, show the pending games' sales values instead of 0!
-    const totalRevenue = isPendingMode ? pendingRevenue : confirmedRevenue;
+    // In normal modes, strictly exclude Pending bookings from Total Revenue/Returns!
+    // In PENDING_ONLY mode, totalRevenue represents remaining balance due to collect (not unpaid bill as collected).
+    const totalRevenue = isPendingMode ? pendingRemainingBalanceDue : confirmedRevenue;
     const totalPlayers = isPendingMode ? pendingPlayers : confirmedPlayers;
     const totalGamesCount = isPendingMode ? pendingInFilter.length : confirmedGamesCount;
     const totalDiscounts = (isPendingMode ? pendingInFilter : confirmedBookings).reduce((sum, b) => sum + (Number(b.discountAmount) || 0), 0);
@@ -411,18 +472,49 @@ export const SalesDashboard = ({
       'Activity Kids': 0,
     };
 
+    const advancePaymentBreakdown = {
+      Cash: 0,
+      Card: 0,
+      'UPI-New Pay': 0,
+      'Prepaid by District': 0,
+      'Razorpay (Website Bookings)': 0,
+      'Activity Kids': 0,
+    };
+
+    let totalAdvancePaid = 0;
+    let totalGameDayCollected = 0;
+    let totalBalanceDue = 0;
+
     const bookingsForPayments = isPendingMode ? pendingInFilter : confirmedBookings;
     bookingsForPayments.forEach((b) => {
+      let rowGameDayPaid = 0;
       if (b.payments) {
         Object.entries(b.payments).forEach(([method, amt]) => {
           const key = (method === 'UPI/New Pay') ? 'UPI-New Pay' 
             : (method === 'Razorpay( website bookings)' || method === 'Razorpay') ? 'Razorpay (Website Bookings)'
             : (method === 'Activity kids') ? 'Activity Kids'
             : method;
+          const numAmt = Number(amt) || 0;
           if (paymentBreakdown[key] !== undefined) {
-            paymentBreakdown[key] += Number(amt) || 0;
+            paymentBreakdown[key] += numAmt;
+          }
+          rowGameDayPaid += numAmt;
+        });
+      }
+      totalGameDayCollected += rowGameDayPaid;
+
+      if (b.isAdvanceBooking && Number(b.advanceAmount) > 0) {
+        const advAmt = Number(b.advanceAmount) || 0;
+        const advMap = getBookingAdvancePaymentsMap(b);
+        totalAdvancePaid += advAmt;
+        Object.entries(advMap).forEach(([method, amt]) => {
+          if (amt > 0 && paymentBreakdown[method] !== undefined) {
+            paymentBreakdown[method] += amt;
+            advancePaymentBreakdown[method] += amt;
           }
         });
+        const rowBal = Math.max(0, (Number(b.totalAmount) || 0) - advAmt - rowGameDayPaid);
+        totalBalanceDue += rowBal;
       }
     });
 
@@ -434,6 +526,15 @@ export const SalesDashboard = ({
       pendingGamesCount,
       totalDiscounts,
       paymentBreakdown,
+      advancePaymentBreakdown,
+      totalAdvancePaid,
+      totalGameDayCollected,
+      totalBalanceDue,
+      pendingAdvanceCollected,
+      pendingAdvanceByMethod,
+      pendingAdvanceBillTotal,
+      pendingAdvanceBalanceDue,
+      pendingRemainingBalanceDue,
       isPendingMode,
     };
   }, [filteredBookings, bookings, venueToggle, dateRangeMode]);
@@ -471,10 +572,17 @@ export const SalesDashboard = ({
       'Approval Reference',
       'Base Total (INR)',
       'Discount (INR)',
-      'Final Paid Total (INR)',
-      'Cash (INR)',
-      'Card (INR)',
-      'UPI-New Pay (INR)',
+      'Final Bill Total (INR)',
+      'Advance Booking',
+      'Advance Paid (INR)',
+      'Advance Date',
+      'Advance Method',
+      'Advance UTR Last 4',
+      'Game-Day Collected (INR)',
+      'Balance Due (INR)',
+      'Game-Day Cash (INR)',
+      'Game-Day Card (INR)',
+      'Game-Day UPI-New Pay (INR)',
       'Prepaid by District (INR)',
       'Razorpay (Website Bookings) (INR)',
       'Activity Kids (INR)',
@@ -484,6 +592,11 @@ export const SalesDashboard = ({
     const csvRows = [headers.join(',')];
 
     filteredBookings.forEach((b) => {
+      const isAdv = Boolean(b.isAdvanceBooking && Number(b.advanceAmount) > 0);
+      const advAmt = isAdv ? (Number(b.advanceAmount) || 0) : 0;
+      const gameDayCollected = Object.values(b.payments || {}).reduce((s, v) => s + (Number(v) || 0), 0);
+      const balDue = isAdv ? Math.max(0, (Number(b.totalAmount) || 0) - advAmt - gameDayCollected) : 0;
+
       const row = [
         `"${b.date || ''}"`,
         `"${b.timeSlot || ''}"`,
@@ -499,6 +612,13 @@ export const SalesDashboard = ({
         b.baseTotal || b.totalAmount || 0,
         b.discountAmount || 0,
         b.totalAmount || 0,
+        isAdv ? '"Yes"' : '"No"',
+        advAmt,
+        `"${isAdv ? (b.advanceDate || '') : ''}"`,
+        `"${isAdv ? formatAdvanceMethodSummary(b).replace(/"/g, '""') : ''}"`,
+        `"${isAdv ? ([b.advanceCardUtrLast4 && `Card:${b.advanceCardUtrLast4}`, b.advanceUpiUtrLast4 && `UPI:${b.advanceUpiUtrLast4}`].filter(Boolean).join(' ') || b.advanceUtrLast4 || '') : ''}"`,
+        gameDayCollected,
+        balDue,
         b.payments?.Cash || 0,
         b.payments?.Card || 0,
         (b.payments?.['UPI-New Pay'] || b.payments?.['UPI/New Pay'] || 0),
@@ -543,8 +663,13 @@ export const SalesDashboard = ({
 
     sortedBookings.forEach((b, idx) => {
       const isPending = b.status === 'Pending';
-      const statusStr = isPending ? '[PENDING]' : '[CONFIRMED]';
-      const paidAmount = isPending ? 'Pending' : `₹${Number(b.totalAmount || 0).toLocaleString()}`;
+      const isAdv = Boolean(b.isAdvanceBooking && Number(b.advanceAmount) > 0);
+      const advAmt = isAdv ? (Number(b.advanceAmount) || 0) : 0;
+      const gameDayCollected = Object.values(b.payments || {}).reduce((s, v) => s + (Number(v) || 0), 0);
+      const balDue = isAdv ? Math.max(0, (Number(b.totalAmount) || 0) - advAmt - gameDayCollected) : 0;
+
+      const statusStr = isPending && isAdv ? '[PENDING ADVANCE]' : isPending ? '[PENDING]' : isAdv ? '[ADVANCE SETTLED]' : '[CONFIRMED]';
+      const paidAmount = (isPending && !isAdv) ? 'Pending' : `₹${Number(b.totalAmount || 0).toLocaleString()}`;
       const offerStr = (b.offerId && b.offerId !== 'none') ? ` (Offer: ${b.offerName})` : '';
       const refStr = b.referencePerson ? ` [Ref: ${b.referencePerson}]` : '';
       const noteStr = (b.customNote || (b.offerId !== 'custom_discount' && b.customDiscountReason)) ? ` [Note: ${b.customNote || b.customDiscountReason}]` : '';
@@ -555,15 +680,19 @@ export const SalesDashboard = ({
           .filter(([_, amt]) => Number(amt) > 0)
           .map(([m, amt]) => `${m}: ₹${amt}`);
         if (parts.length > 0) {
-          paymentDetailsStr = ` (${parts.join(', ')})`;
+          paymentDetailsStr = ` (${isAdv ? 'Game-Day: ' : ''}${parts.join(', ')})`;
         }
       }
+
+      const advanceStr = isAdv
+        ? ` | Advance Paid: ₹${advAmt.toLocaleString()} on ${b.advanceDate || '—'} via ${formatAdvanceMethodSummary(b)} | Game-Day Collected: ₹${gameDayCollected.toLocaleString()} | Balance Due: ₹${balDue.toLocaleString()}`
+        : '';
 
       copyText += `${idx + 1}. [${b.timeSlot}] ${b.date} | ${b.venue}\n`;
       copyText += `   🎮 Game: ${b.gameName} (${getGameCategoryLabel(b, bookings)})\n`;
       copyText += `   👤 Customer: ${b.customerName} (${b.phone || 'N/A'})\n`;
       copyText += `   👥 Players: ${b.paxCount}${offerStr}${refStr}${noteStr}\n`;
-      copyText += `   💰 Amount: ${paidAmount}${paymentDetailsStr} ${statusStr}\n\n`;
+      copyText += `   💰 ${isAdv ? 'Bill' : 'Amount'}: ${paidAmount}${paymentDetailsStr}${advanceStr} ${statusStr}\n\n`;
     });
 
     copyText += `--------------------------------------------------\n`;
@@ -1171,7 +1300,7 @@ export const SalesDashboard = ({
             <span className={`text-xs font-extrabold uppercase tracking-wider ${
               metrics.isPendingMode ? 'text-amber-800' : 'text-emerald-700'
             }`}>
-              {metrics.isPendingMode ? 'Pending Revenue (To Collect)' : 'Total Revenue'}
+              {metrics.isPendingMode ? 'Remaining Balance Due (To Collect)' : 'Total Revenue'}
             </span>
             <div className={`p-2.5 rounded-2xl border ${
               metrics.isPendingMode 
@@ -1186,11 +1315,15 @@ export const SalesDashboard = ({
           }`}>
             ₹{metrics.totalRevenue.toLocaleString()}
           </div>
-          <div className={`text-[11px] mt-1 flex items-center gap-1 font-mono font-semibold ${
+          <div className={`text-[11px] mt-1 flex items-center gap-1 font-mono font-semibold flex-wrap ${
             metrics.isPendingMode ? 'text-amber-800' : 'text-slate-600'
           }`}>
             {metrics.isPendingMode ? (
-              <span>Uncollected revenue from pending games</span>
+              <span>
+                {metrics.pendingAdvanceCollected > 0
+                  ? `Pending Advances Paid: ₹${metrics.pendingAdvanceCollected.toLocaleString()} • Remaining Due: ₹${metrics.pendingRemainingBalanceDue.toLocaleString()}`
+                  : 'Uncollected balance from pending games'}
+              </span>
             ) : (
               <>
                 <ArrowUpRight className="w-3.5 h-3.5 text-emerald-600" />
@@ -1307,9 +1440,41 @@ export const SalesDashboard = ({
         </div>
       </div>
 
+      {/* Pending Advance Summary Strip (Excluded from Confirmed Total Sale / Returns until settled) */}
+      {metrics.pendingAdvanceCollected > 0 && (
+        <div className="bg-amber-50 border-2 border-amber-300 rounded-2xl p-4 shadow-md flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-start sm:items-center gap-2.5">
+            <div className="p-2 rounded-xl bg-amber-200/80 text-amber-900 border border-amber-400 shrink-0">
+              <Clock3 className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="text-xs sm:text-sm font-black text-amber-950">
+                Pending Advance Collected: ₹{metrics.pendingAdvanceCollected.toLocaleString()}
+              </div>
+              <div className="text-[11px] font-semibold text-amber-800">
+                Excluded from Total Sale / Returns until complete balance is paid (Remaining Balance Due: ₹{metrics.pendingAdvanceBalanceDue.toLocaleString()})
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+            {Object.entries(metrics.pendingAdvanceByMethod).map(([m, amt]) => (
+              amt > 0 ? (
+                <span key={m} className="px-2.5 py-1 rounded-xl bg-white border border-amber-300 text-amber-950 font-black shadow-2xs">
+                  {m}: ₹{amt.toLocaleString()}
+                </span>
+              ) : null
+            ))}
+            <span className="px-2.5 py-1 rounded-xl bg-amber-200/80 border border-amber-400 text-amber-950 font-black">
+              Bal Due: ₹{metrics.pendingAdvanceBalanceDue.toLocaleString()}
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Payment Segregation */}
       <div className="bg-white rounded-3xl p-6 border border-slate-200 shadow-xl space-y-4">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="p-2.5 rounded-2xl bg-emerald-50 text-emerald-600 border border-emerald-200">
               <CreditCard className="w-5 h-5" />
@@ -1319,51 +1484,83 @@ export const SalesDashboard = ({
               <p className="text-xs text-slate-600 font-medium">Segregated collection across Cash, Card, UPI-New Pay, and Prepaid</p>
             </div>
           </div>
-          <span className="text-xs font-mono font-black text-emerald-800 bg-emerald-100 px-3.5 py-1.5 rounded-xl border border-emerald-300">
-            Total Revenue: ₹{metrics.totalRevenue.toLocaleString()}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {(metrics.totalAdvancePaid > 0 || metrics.totalBalanceDue > 0) && (
+              <>
+                <span className="text-xs font-mono font-black text-emerald-900 bg-emerald-50 px-3 py-1.5 rounded-xl border border-emerald-200">
+                  Advance Paid: ₹{metrics.totalAdvancePaid.toLocaleString()}
+                </span>
+                <span className="text-xs font-mono font-black text-cyan-900 bg-cyan-50 px-3 py-1.5 rounded-xl border border-cyan-200">
+                  Game-Day Collected: ₹{metrics.totalGameDayCollected.toLocaleString()}
+                </span>
+                <span className="text-xs font-mono font-black text-amber-900 bg-amber-50 px-3 py-1.5 rounded-xl border border-amber-300">
+                  Balance Due: ₹{metrics.totalBalanceDue.toLocaleString()}
+                </span>
+              </>
+            )}
+            <span className="text-xs font-mono font-black text-emerald-800 bg-emerald-100 px-3.5 py-1.5 rounded-xl border border-emerald-300">
+              {metrics.isPendingMode
+                ? `Pending Collected: ₹${Object.values(metrics.paymentBreakdown).reduce((a, b) => a + b, 0).toLocaleString()}`
+                : `Total Revenue: ₹${metrics.totalRevenue.toLocaleString()}`}
+            </span>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3 gap-4 pt-2">
-          {PAYMENT_METHODS.map((method) => {
-            const amount = metrics.paymentBreakdown[method] || 0;
-            const pct = metrics.totalRevenue > 0 ? Math.round((amount / metrics.totalRevenue) * 100) : 0;
-            const isSelected = selectedPaymentFilter === method;
-            
-            return (
-              <div 
-                key={method} 
-                onClick={() => setSelectedPaymentFilter(isSelected ? 'ALL' : method)}
-                className={`p-4 sm:p-5 rounded-2xl border-2 shadow-md space-y-2.5 cursor-pointer transition-all hover:scale-[1.01] ${
-                  isSelected
-                    ? 'bg-emerald-50 border-emerald-500 ring-4 ring-emerald-200'
-                    : 'bg-white border-slate-300 hover:border-slate-400'
-                }`}
-                title={`Click to filter table by ${method}`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="font-black text-slate-950 text-base sm:text-lg uppercase font-mono tracking-wide">{method}</span>
-                    {isSelected && (
-                      <span className="text-[10px] font-black uppercase bg-emerald-600 text-white px-2 py-0.5 rounded-full font-mono">
-                        Active Filter
+          {(() => {
+            const breakdownDenominator = metrics.isPendingMode
+              ? Object.values(metrics.paymentBreakdown).reduce((a, b) => a + b, 0)
+              : metrics.totalRevenue;
+            return PAYMENT_METHODS.map((method) => {
+              const amount = metrics.paymentBreakdown[method] || 0;
+              const advAmount = metrics.advancePaymentBreakdown?.[method] || 0;
+              const pct = breakdownDenominator > 0
+                ? Math.min(100, Math.round((amount / breakdownDenominator) * 100))
+                : 0;
+              const isSelected = selectedPaymentFilter === method;
+              
+              return (
+                <div 
+                  key={method} 
+                  onClick={() => setSelectedPaymentFilter(isSelected ? 'ALL' : method)}
+                  className={`p-4 sm:p-5 rounded-2xl border-2 shadow-md space-y-2.5 cursor-pointer transition-all hover:scale-[1.01] ${
+                    isSelected
+                      ? 'bg-emerald-50 border-emerald-500 ring-4 ring-emerald-200'
+                      : 'bg-white border-slate-300 hover:border-slate-400'
+                  }`}
+                  title={`Click to filter table by ${method}`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-black text-slate-950 text-base sm:text-lg uppercase font-mono tracking-wide">{method}</span>
+                      {isSelected && (
+                        <span className="text-[10px] font-black uppercase bg-emerald-600 text-white px-2 py-0.5 rounded-full font-mono">
+                          Active Filter
+                        </span>
+                      )}
+                    </div>
+                    <span className="font-mono text-emerald-900 font-black text-xs sm:text-sm px-2.5 py-0.5 rounded-full bg-emerald-100 border border-emerald-300 shrink-0">{pct}%</span>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-2 flex-wrap">
+                    <div className="text-2xl sm:text-3xl font-black text-slate-950 font-mono tracking-tight">
+                      ₹{amount.toLocaleString()}
+                    </div>
+                    {advAmount > 0 && (
+                      <span className="text-[10px] font-mono font-bold text-amber-800 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
+                        Incl. ₹{advAmount.toLocaleString()} Advance
                       </span>
                     )}
                   </div>
-                  <span className="font-mono text-emerald-900 font-black text-xs sm:text-sm px-2.5 py-0.5 rounded-full bg-emerald-100 border border-emerald-300 shrink-0">{pct}%</span>
+                  <div className="w-full h-2.5 rounded-full bg-slate-100 border border-slate-200 overflow-hidden">
+                    <div 
+                      className="h-full bg-gradient-to-r from-emerald-600 via-cyan-600 to-slate-900 rounded-full transition-all duration-500"
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
                 </div>
-                <div className="text-2xl sm:text-3xl font-black text-slate-950 font-mono tracking-tight">
-                  ₹{amount.toLocaleString()}
-                </div>
-                <div className="w-full h-2.5 rounded-full bg-slate-100 border border-slate-200 overflow-hidden">
-                  <div 
-                    className="h-full bg-gradient-to-r from-emerald-600 via-cyan-600 to-slate-900 rounded-full transition-all duration-500"
-                    style={{ width: `${pct}%` }}
-                  />
-                </div>
-              </div>
-            );
-          })}
+              );
+            });
+          })()}
         </div>
       </div>
 
@@ -1506,6 +1703,15 @@ export const SalesDashboard = ({
                 sortedBookings.map((b) => {
                   const isEscape = b.venue === VENUES.ESCAPE_TIME;
                   const isPending = b.status === 'Pending';
+                  const isAdvance = Boolean(b.isAdvanceBooking && Number(b.advanceAmount) > 0);
+                  const advanceAmount = isAdvance ? (Number(b.advanceAmount) || 0) : 0;
+                  const gameDayCollected = Object.values(b.payments || {}).reduce(
+                    (sum, val) => sum + (Number(val) || 0),
+                    0
+                  );
+                  const remainingBalanceDue = isAdvance
+                    ? Math.max(0, (Number(b.totalAmount) || 0) - advanceAmount - gameDayCollected)
+                    : 0;
 
                   const hasSpecialOnlineOrPrepaidPayment = b.payments && (
                     (Number(b.payments['Prepaid by District']) > 0) ||
@@ -1536,7 +1742,18 @@ export const SalesDashboard = ({
 
                       {/* Customer */}
                       <td className="px-5 py-4">
-                        <div className="font-black text-slate-950 text-base sm:text-lg tracking-tight">{b.customerName}</div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <div className="font-black text-slate-950 text-base sm:text-lg tracking-tight">{b.customerName}</div>
+                          {(() => {
+                            const totals = getCustomerDateTotals(bookings, b);
+                            if (totals.totalAdvancePaid <= 0) return null;
+                            return (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-black font-mono bg-emerald-100 text-emerald-900 border border-emerald-300 whitespace-nowrap">
+                                Total Adv: ₹{totals.totalAdvancePaid.toLocaleString()} • Left: ₹{totals.remainingLeftToCollect.toLocaleString()}
+                              </span>
+                            );
+                          })()}
+                        </div>
                         <div className="text-xs sm:text-sm text-slate-700 font-mono font-extrabold mt-0.5">{b.phone}</div>
                       </td>
 
@@ -1632,9 +1849,33 @@ export const SalesDashboard = ({
                       </td>
 
                       {/* Total Paid / Status */}
-                      {/* Total Paid / Status */}
                       <td className="px-5 py-4 font-mono">
-                        {isPending ? (
+                        {isPending && isAdvance ? (
+                          <div className="space-y-1.5">
+                            <div className="font-black text-amber-950 text-base sm:text-lg tracking-tight">
+                              Bill: ₹{(Number(b.totalAmount) || Number(b.baseTotal) || 0).toLocaleString()}
+                            </div>
+                            <span className="inline-block text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-amber-200 text-amber-950 border border-amber-400">
+                              PENDING • ADV ₹{advanceAmount.toLocaleString()} Paid
+                            </span>
+                            <div className="space-y-0.5 text-[11px] pt-0.5">
+                              <div className="text-amber-900 font-bold">
+                                Bal Due: ₹{remainingBalanceDue.toLocaleString()}
+                              </div>
+                              <div className="text-[10px] text-slate-600 font-semibold">
+                                Excluded from Total Sale until settled
+                              </div>
+                            </div>
+                            <button
+                              onClick={() => onEditBooking(b)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-black bg-amber-300 hover:bg-amber-400 text-amber-950 border border-amber-500 transition-all cursor-pointer shadow-sm"
+                              title="Click to collect remaining balance and settle"
+                            >
+                              <Clock3 className="w-3.5 h-3.5 text-amber-900" />
+                              SETTLE BALANCE
+                            </button>
+                          </div>
+                        ) : isPending ? (
                           <div className="space-y-1.5">
                             <div>
                               <div className="font-black text-amber-950 text-base sm:text-lg tracking-tight">
@@ -1653,6 +1894,26 @@ export const SalesDashboard = ({
                               PAYMENT PENDING
                             </button>
                           </div>
+                        ) : isAdvance ? (
+                          <div className="space-y-1.5">
+                            <div className="font-black text-slate-950 text-base sm:text-lg tracking-tight">
+                              Bill: ₹{(Number(b.totalAmount) || 0).toLocaleString()}
+                            </div>
+                            <span className="inline-block text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300">
+                              ✓ Advance Settled • Confirmed
+                            </span>
+                            <div className="space-y-0.5 text-[11px] pt-0.5">
+                              <div className="text-emerald-800 font-bold">
+                                Advance Paid: ₹{advanceAmount.toLocaleString()}
+                              </div>
+                              <div className="text-slate-700 font-bold">
+                                Game-Day Collected: ₹{gameDayCollected.toLocaleString()}
+                              </div>
+                              <div className={`font-black ${remainingBalanceDue > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
+                                Balance Due: ₹{remainingBalanceDue.toLocaleString()}
+                              </div>
+                            </div>
+                          </div>
                         ) : (
                           <div>
                             <div className="font-black text-slate-950 text-base sm:text-lg tracking-tight">
@@ -1667,7 +1928,64 @@ export const SalesDashboard = ({
 
                       {/* Split Breakdown */}
                       <td className="px-5 py-4">
-                        {isPending && (!b.payments || Object.values(b.payments).reduce((a, c) => a + (Number(c) || 0), 0) === 0) ? (
+                        {isAdvance ? (
+                          <div className="space-y-2 max-w-md font-mono">
+                            <div className={`p-2 rounded-xl border text-xs space-y-0.5 ${
+                              isPending ? 'bg-amber-50 border-amber-300' : 'bg-emerald-50 border-emerald-200'
+                            }`}>
+                              <div className={`font-black ${isPending ? 'text-amber-950' : 'text-emerald-900'}`}>
+                                Advance: ₹{advanceAmount.toLocaleString()} via {formatAdvanceMethodSummary(b)}
+                              </div>
+                              <div className="text-[11px] font-bold text-slate-600">
+                                Paid on: {b.advanceDate || '—'}
+                              </div>
+                            </div>
+
+                            {gameDayCollected > 0 ? (
+                              <div className="flex flex-wrap gap-x-3 gap-y-1">
+                                <span className="text-[11px] font-bold text-slate-500 uppercase self-center">Game-Day:</span>
+                                {Object.entries(b.payments || {}).map(([method, amt]) => {
+                                  if (!amt || Number(amt) <= 0) return null;
+                                  const label = (method === 'UPI-New Pay' || method === 'UPI/New Pay') ? 'UPI' 
+                                    : (method === 'Razorpay (Website Bookings)' || method === 'Razorpay( website bookings)') ? 'Razorpay' 
+                                    : (method === 'Activity Kids' || method === 'Activity kids') ? 'Activity Kids' 
+                                    : method;
+                                  return (
+                                    <div 
+                                      key={method} 
+                                      className="inline-flex items-center gap-1 text-sm font-black"
+                                    >
+                                      <span className="text-slate-950 font-black uppercase tracking-tight">{label}:</span>
+                                      <span className="text-emerald-700 font-black font-mono">₹{Number(amt).toLocaleString()}</span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            ) : (
+                              <div className="text-[11px] font-bold text-amber-800 bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200 inline-block">
+                                Game-Day Collected: ₹0 (Balance Due: ₹{remainingBalanceDue.toLocaleString()})
+                              </div>
+                            )}
+
+                            {b.advanceProofImage && (
+                              <div>
+                                <button
+                                  type="button"
+                                  onClick={() => setPreviewProofBooking(b)}
+                                  className="inline-flex items-center gap-2 px-2.5 py-1 rounded-xl bg-white hover:bg-emerald-50 border border-emerald-300 text-emerald-800 text-[11px] font-bold shadow-2xs transition-colors"
+                                  title="Inspect advance payment proof screenshot"
+                                >
+                                  <img
+                                    src={b.advanceProofImage}
+                                    alt="Advance proof thumbnail"
+                                    className="w-6 h-6 rounded object-cover border border-emerald-200"
+                                  />
+                                  <span>📷 View Advance Proof</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        ) : isPending && (!b.payments || Object.values(b.payments).reduce((a, c) => a + (Number(c) || 0), 0) === 0) ? (
                           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold font-mono">
                             <Clock3 className="w-3.5 h-3.5 text-amber-700" />
                             <span>Payment not yet recorded</span>
@@ -1756,6 +2074,37 @@ export const SalesDashboard = ({
                 Reset Everything
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Advance Payment Proof Preview Modal */}
+      {previewProofBooking && previewProofBooking.advanceProofImage && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPreviewProofBooking(null);
+          }}
+        >
+          <div className="max-w-2xl w-full bg-slate-900 border border-slate-700 rounded-2xl p-4 space-y-3 shadow-2xl">
+            <div className="flex items-center justify-between gap-2 text-white">
+              <div className="text-xs sm:text-sm font-bold">
+                Advance Payment Proof — {previewProofBooking.customerName} (₹{(Number(previewProofBooking.advanceAmount) || 0).toLocaleString()} via {formatAdvanceMethodSummary(previewProofBooking)})
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewProofBooking(null)}
+                className="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600"
+                aria-label="Close proof preview"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <img
+              src={previewProofBooking.advanceProofImage}
+              alt="Advance payment screenshot"
+              className="w-full max-h-[75vh] object-contain rounded-xl bg-slate-950"
+            />
           </div>
         </div>
       )}

@@ -1,6 +1,14 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { VENUES, VENUE_DETAILS, PAYMENT_METHODS, OFFERS, REFERENCES, getOperatingHours, isWeekend, normalizeDateString, getLocalDateString } from '../config/venueData';
 import { calculatePricing, formatSentenceCaseInput } from '../utils/pricingEngine';
+import {
+  ADVANCE_METHODS,
+  deriveAdvanceMethodLabel,
+  getAvailableCarryForwardCredit,
+  getBookingAdvancePaymentsMap,
+  getCustomerDateAdvanceSummary,
+  getCustomerDateTotals
+} from '../utils/advanceCarryForward';
 import { 
   X, 
   User, 
@@ -23,7 +31,12 @@ import {
   Zap,
   Flame,
   Camera,
-  UserCheck
+  UserCheck,
+  Upload,
+  Trash2,
+  Eye,
+  Image as ImageIcon,
+  Banknote
 } from 'lucide-react';
 
 const getCurrentLocalMinutes = () => {
@@ -48,6 +61,39 @@ const extractPhoneQueryDigits = (val) => {
   }
   return digits;
 };
+
+const compressAdvanceProofImage = (file, maxWidth = 900, quality = 0.72) =>
+  new Promise((resolve, reject) => {
+    if (!file || !file.type?.startsWith('image/')) {
+      reject(new Error('Please select a valid image file.'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+          const targetW = Math.max(1, Math.round(img.width * scale));
+          const targetH = Math.max(1, Math.round(img.height * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, targetW, targetH);
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+          resolve(canvas.toDataURL('image/jpeg', quality));
+        } catch (err) {
+          reject(err);
+        }
+      };
+      img.onerror = () => reject(new Error('Unable to decode selected image.'));
+      img.src = reader.result;
+    };
+    reader.onerror = () => reject(new Error('Failed to read image file.'));
+    reader.readAsDataURL(file);
+  });
 
 const buildTimeSlotOptions = (targetDate) => {
   const hours = getOperatingHours(targetDate);
@@ -113,6 +159,20 @@ export const BookingModal = ({
   const [staffGameCustomReason, setStaffGameCustomReason] = useState('');
   
   const [isPendingBooking, setIsPendingBooking] = useState(false);
+  const [showAdvanceOption, setShowAdvanceOption] = useState(false);
+  const [isAdvanceBooking, setIsAdvanceBooking] = useState(false);
+  const [isAdvancePoolModified, setIsAdvancePoolModified] = useState(false);
+  const [advancePayments, setAdvancePayments] = useState({ Cash: '', Card: '', 'UPI-New Pay': '' });
+  const [lastAdvanceMethod, setLastAdvanceMethod] = useState('UPI-New Pay');
+  const [advanceDate, setAdvanceDate] = useState(() => getLocalDateString());
+  const [advancePercentage, setAdvancePercentage] = useState(null);
+  const [advanceCardUtrLast4, setAdvanceCardUtrLast4] = useState('');
+  const [advanceUpiUtrLast4, setAdvanceUpiUtrLast4] = useState('');
+  const [advanceProofImage, setAdvanceProofImage] = useState('');
+  const [compressingAdvanceProof, setCompressingAdvanceProof] = useState(false);
+  const [showAdvanceProofPreview, setShowAdvanceProofPreview] = useState(false);
+  const advancePhotoInputRef = useRef(null);
+  const lastCtrlATimeRef = useRef(0);
   const [autoFilledFromToday, setAutoFilledFromToday] = useState(false);
   const [isNameDropdownOpen, setIsNameDropdownOpen] = useState(false);
   const [isPhoneDropdownOpen, setIsPhoneDropdownOpen] = useState(false);
@@ -170,6 +230,18 @@ export const BookingModal = ({
       setPhone('');
       setEmail('');
       setPaxCount('');
+      setShowAdvanceOption(false);
+      setIsAdvanceBooking(false);
+      setIsAdvancePoolModified(false);
+      setAdvancePayments({ Cash: '', Card: '', 'UPI-New Pay': '' });
+      setLastAdvanceMethod('UPI-New Pay');
+      setAdvanceDate(getLocalDateString());
+      setAdvancePercentage(null);
+      setAdvanceCardUtrLast4('');
+      setAdvanceUpiUtrLast4('');
+      setAdvanceProofImage('');
+      setCompressingAdvanceProof(false);
+      setShowAdvanceProofPreview(false);
       setAutoFilledFromToday(false);
       setIsNameDropdownOpen(false);
       setIsPhoneDropdownOpen(false);
@@ -202,7 +274,54 @@ export const BookingModal = ({
       setCustomNote(editingBooking.customNote || '');
       setReferencePerson(editingBooking.referencePerson || 'Nayeem Sir');
       setCategoryOverride(editingBooking.categoryOverride || '');
-      setIsPendingBooking(editingBooking.status === 'Pending');
+      const hasExistingAdvance = Boolean(editingBooking.isAdvanceBooking || Number(editingBooking.advanceAmount) > 0);
+      setIsPendingBooking(!hasExistingAdvance && editingBooking.status === 'Pending');
+      setShowAdvanceOption(hasExistingAdvance);
+      setIsAdvanceBooking(hasExistingAdvance);
+      setIsAdvancePoolModified(false);
+      if (hasExistingAdvance) {
+        const advSummary = getCustomerDateAdvanceSummary(bookings, editingBooking);
+        const bookingAdvMap = getBookingAdvancePaymentsMap(editingBooking);
+        const combinedMap = {
+          Cash: bookingAdvMap.Cash + advSummary.siblingsAdvancePayments.Cash,
+          Card: bookingAdvMap.Card + advSummary.siblingsAdvancePayments.Card,
+          'UPI-New Pay': bookingAdvMap['UPI-New Pay'] + advSummary.siblingsAdvancePayments['UPI-New Pay']
+        };
+        setAdvancePayments({
+          Cash: combinedMap.Cash > 0 ? String(combinedMap.Cash) : '',
+          Card: combinedMap.Card > 0 ? String(combinedMap.Card) : '',
+          'UPI-New Pay': combinedMap['UPI-New Pay'] > 0 ? String(combinedMap['UPI-New Pay']) : ''
+        });
+        const firstActiveMethod = ADVANCE_METHODS.find((m) => combinedMap[m] > 0) || 'UPI-New Pay';
+        setLastAdvanceMethod(firstActiveMethod);
+        setAdvancePercentage(
+          advSummary.siblingsAdvanceTotal > 0
+            ? null
+            : (editingBooking.advancePercentage !== undefined &&
+              editingBooking.advancePercentage !== null &&
+              editingBooking.advancePercentage !== ''
+                ? Number(editingBooking.advancePercentage)
+                : null)
+        );
+        const cardUtr = editingBooking.advanceCardUtrLast4 ||
+          advSummary.donorMeta?.advanceCardUtrLast4 ||
+          (combinedMap.Card > 0 && combinedMap['UPI-New Pay'] === 0 ? (editingBooking.advanceUtrLast4 || '') : '');
+        const upiUtr = editingBooking.advanceUpiUtrLast4 ||
+          advSummary.donorMeta?.advanceUpiUtrLast4 ||
+          (combinedMap['UPI-New Pay'] > 0 && combinedMap.Card === 0 ? (editingBooking.advanceUtrLast4 || '') : '');
+        setAdvanceCardUtrLast4(String(cardUtr).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4));
+        setAdvanceUpiUtrLast4(String(upiUtr).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4));
+      } else {
+        setAdvancePayments({ Cash: '', Card: '', 'UPI-New Pay': '' });
+        setLastAdvanceMethod('UPI-New Pay');
+        setAdvancePercentage(null);
+        setAdvanceCardUtrLast4('');
+        setAdvanceUpiUtrLast4('');
+      }
+      setAdvanceDate(editingBooking.advanceDate || getLocalDateString());
+      setAdvanceProofImage(editingBooking.advanceProofImage || '');
+      setCompressingAdvanceProof(false);
+      setShowAdvanceProofPreview(false);
       setShowComplimentaryCategoryConfirm(false);
       setIsCustomTimeMode(Boolean(editingBooking.timeSlot && !targetSlots.some(s => s.value === editingBooking.timeSlot)));
       setStaffGameScenario(editingBooking.staffGameScenario || 'customer_request');
@@ -262,6 +381,18 @@ export const BookingModal = ({
       setReferencePerson('Nayeem Sir');
       setCategoryOverride('');
       setIsPendingBooking(false);
+      setShowAdvanceOption(false);
+      setIsAdvanceBooking(false);
+      setIsAdvancePoolModified(false);
+      setAdvancePayments({ Cash: '', Card: '', 'UPI-New Pay': '' });
+      setLastAdvanceMethod('UPI-New Pay');
+      setAdvanceDate(getLocalDateString());
+      setAdvancePercentage(null);
+      setAdvanceCardUtrLast4('');
+      setAdvanceUpiUtrLast4('');
+      setAdvanceProofImage('');
+      setCompressingAdvanceProof(false);
+      setShowAdvanceProofPreview(false);
       setShowComplimentaryCategoryConfirm(false);
       setIsCustomTimeMode(false);
       setStaffGameScenario('customer_request');
@@ -503,6 +634,20 @@ export const BookingModal = ({
 
   const handleOfferChange = (newOfferId) => {
     setOfferId(newOfferId);
+    if (newOfferId === 'complimentary' || newOfferId === 'staff_game') {
+      setIsPendingBooking(false);
+      setIsAdvanceBooking(false);
+      setShowAdvanceOption(false);
+      setIsAdvancePoolModified(false);
+      setPayments({
+        Cash: '',
+        Card: '',
+        'UPI-New Pay': '',
+        'Prepaid by District': '',
+        'Razorpay (Website Bookings)': '',
+        'Activity Kids': '',
+      });
+    }
     if (newOfferId === 'custom_discount') {
       if (!customDiscountPercentage) {
         setCustomDiscountPercentage('50');
@@ -528,14 +673,177 @@ export const BookingModal = ({
     }
   };
 
+  // Keyboard shortcut to reveal & activate hidden Advance Booking option
+  useEffect(() => {
+    if (!isOpen || isFreeGame) return;
+    const handleKeyDown = (e) => {
+      const key = (e.key || '').toLowerCase();
+      if (e.ctrlKey && !e.altKey && !e.shiftKey && key === 'a') {
+        lastCtrlATimeRef.current = Date.now();
+        return;
+      }
+      const isChord = e.ctrlKey && !e.altKey && key === 'p' && (Date.now() - lastCtrlATimeRef.current < 1500);
+      const isShortcut =
+        (e.ctrlKey && e.altKey && key === 'p') ||
+        (e.ctrlKey && e.shiftKey && key === 'p') ||
+        (e.ctrlKey && e.shiftKey && key === 'a') ||
+        isChord;
+
+      if (isShortcut) {
+        e.preventDefault();
+        e.stopPropagation();
+        lastCtrlATimeRef.current = 0;
+        setShowAdvanceOption(true);
+        setIsAdvanceBooking(true);
+        setIsPendingBooking(false);
+        setAdvanceDate((prev) => prev || getLocalDateString());
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [isOpen, isFreeGame]);
+
+  // Dynamically update advance amount if percentage preset is active and bill total changes
+  useEffect(() => {
+    if (!isOpen || !isAdvanceBooking || isFreeGame || advancePercentage === null) return;
+    const targetKey = lastAdvanceMethod || 'UPI-New Pay';
+    if (finalTotalAmount > 0) {
+      const pctAmt = String(Math.round((finalTotalAmount * advancePercentage) / 100));
+      setAdvancePayments({
+        Cash: '',
+        Card: '',
+        'UPI-New Pay': '',
+        [targetKey]: pctAmt
+      });
+    } else {
+      setAdvancePayments({ Cash: '', Card: '', 'UPI-New Pay': '' });
+    }
+  }, [isOpen, isAdvanceBooking, isFreeGame, advancePercentage, finalTotalAmount, lastAdvanceMethod]);
+
+  const isAdvanceActive = isAdvanceBooking && !isFreeGame;
+  const originalBookingAdvance = editingBooking ? (Number(editingBooking.advanceAmount) || 0) : 0;
+  const isEditingExistingAdvance = Boolean(editingBooking && (editingBooking.isAdvanceBooking || originalBookingAdvance > 0));
+  const advCash = isAdvanceActive ? (parseInt(advancePayments.Cash, 10) || 0) : 0;
+  const advCard = isAdvanceActive ? (parseInt(advancePayments.Card, 10) || 0) : 0;
+  const advUpi = isAdvanceActive ? (parseInt(advancePayments['UPI-New Pay'], 10) || 0) : 0;
+  const numericAdvancePayments = { Cash: advCash, Card: advCard, 'UPI-New Pay': advUpi };
+  const advanceAmountNum = isAdvanceActive ? (advCash + advCard + advUpi) : 0;
+  const derivedAdvanceMethod = deriveAdvanceMethodLabel(numericAdvancePayments);
+  const advanceMethodSummaryText = ADVANCE_METHODS
+    .filter((m) => numericAdvancePayments[m] > 0)
+    .map((m) => `${m === 'UPI-New Pay' ? 'UPI' : m} ₹${numericAdvancePayments[m].toLocaleString()}`)
+    .join(' + ');
+  const combinedAdvanceUtr = [
+    advCard > 0 ? advanceCardUtrLast4.trim().toUpperCase() : '',
+    advUpi > 0 ? advanceUpiUtrLast4.trim().toUpperCase() : ''
+  ].filter(Boolean).join(' / ');
+
+  const thisEntryAdvance = isAdvanceActive
+    ? (isEditingExistingAdvance && !isAdvancePoolModified ? originalBookingAdvance : advanceAmountNum)
+    : 0;
+  const excessCarryForwardOut = isAdvanceActive && (!isEditingExistingAdvance || isAdvancePoolModified) && finalTotalAmount > 0 && advanceAmountNum > finalTotalAmount
+    ? advanceAmountNum - finalTotalAmount
+    : 0;
+  const balanceDueOnGameDay = isAdvanceActive
+    ? Math.max(0, finalTotalAmount - thisEntryAdvance)
+    : finalTotalAmount;
+
+  const customerDateTotals = useMemo(() => {
+    if (!isOpen) {
+      return { gameCount: 0, totalBill: 0, totalAdvancePaid: 0, totalGameDayPaid: 0, remainingLeftToCollect: 0 };
+    }
+    return getCustomerDateTotals(bookings, {
+      id: editingBooking?.id,
+      customerName,
+      phone,
+      date
+    });
+  }, [isOpen, bookings, editingBooking?.id, customerName, phone, date]);
+
+  const customerAdvanceSummary = useMemo(() => {
+    if (!isOpen) {
+      return {
+        siblings: [],
+        siblingsAdvanceTotal: 0,
+        siblingsAdvancePayments: { Cash: 0, Card: 0, 'UPI-New Pay': 0 },
+        siblingsTotalBill: 0,
+        siblingsUncoveredTotal: 0,
+        totalUnusedOverflow: 0,
+        donorMeta: null
+      };
+    }
+    return getCustomerDateAdvanceSummary(bookings, {
+      id: editingBooking?.id,
+      customerName,
+      phone,
+      date
+    });
+  }, [isOpen, bookings, editingBooking?.id, customerName, phone, date]);
+
+  const availableCarryForward = useMemo(() => {
+    if (!isOpen || isAdvanceActive || isFreeGame) {
+      return { amount: 0, advanceDate: null, advanceMethod: null, advanceUtrLast4: '', advanceProofImage: '', sourceGames: [] };
+    }
+    return getAvailableCarryForwardCredit(bookings, {
+      id: editingBooking?.id,
+      customerName,
+      phone,
+      date
+    });
+  }, [isOpen, isAdvanceActive, isFreeGame, bookings, editingBooking?.id, customerName, phone, date]);
+
+  const autoAppliedCarryForward = !isAdvanceActive && !isFreeGame && availableCarryForward.amount > 0
+    ? Math.min(availableCarryForward.amount, finalTotalAmount)
+    : 0;
+  const hasCarryForward = !isAdvanceActive && !isFreeGame && autoAppliedCarryForward > 0;
+  const balanceAfterCarryForward = Math.max(0, finalTotalAmount - autoAppliedCarryForward);
+
+  const paymentTargetAmount = isAdvanceActive
+    ? balanceDueOnGameDay
+    : hasCarryForward
+      ? balanceAfterCarryForward
+      : finalTotalAmount;
+
   const splitTotal = Object.values(payments).reduce((sum, val) => sum + (parseInt(val, 10) || 0), 0);
-  const isExactMatch = isFreeGame || (finalTotalAmount === 0 && splitTotal === 0) || (finalTotalAmount > 0 && splitTotal === finalTotalAmount);
-  const remainingAmount = finalTotalAmount - splitTotal;
+  const isExactMatch = isFreeGame || (paymentTargetAmount === 0 && splitTotal === 0) || (paymentTargetAmount > 0 && splitTotal === paymentTargetAmount);
+  const remainingAmount = paymentTargetAmount - splitTotal;
+
+  const isCardUtrValid = !isAdvanceActive || advCard === 0 || advanceCardUtrLast4.trim().length === 4;
+  const isUpiUtrValid = !isAdvanceActive || advUpi === 0 || advanceUpiUtrLast4.trim().length === 4;
+  const isAdvanceUtrValid = isCardUtrValid && isUpiUtrValid;
+  const isAdvanceAmountValid = !isAdvanceActive || advanceAmountNum > 0;
+  const isAdvanceDateValid = !isAdvanceActive || Boolean(advanceDate && advanceDate.trim());
+  const isAdvanceSplitValid = !isAdvanceActive || splitTotal <= balanceDueOnGameDay;
+  const isAdvanceValid = isAdvanceAmountValid && isAdvanceDateValid && isAdvanceUtrValid && isAdvanceSplitValid;
+  const isCarryForwardSplitValid = hasCarryForward && splitTotal <= balanceAfterCarryForward;
+  const isAdvanceFullySettled = finalTotalAmount > 0 ? (thisEntryAdvance + splitTotal) >= finalTotalAmount : true;
+  const isCarryForwardFullySettled = finalTotalAmount > 0 ? (autoAppliedCarryForward + splitTotal) >= finalTotalAmount : true;
 
   const isCustomOffer = offerId === 'custom_discount';
   const isCustomValid = !isCustomOffer || (customDiscountReason.trim().length > 0 && customDiscountPercentage !== '');
   const isStaffGameCustomValid = !(isStaffGame && staffGameScenario === 'custom_scenario') || staffGameCustomReason.trim().length > 0;
-  const canSubmit = gameName && paxCount && customerName && phone && isCustomValid && isStaffGameCustomValid && (isExactMatch || isPendingBooking);
+  const canSubmit = gameName && paxCount && customerName && phone && isCustomValid && isStaffGameCustomValid && (
+    isAdvanceActive
+      ? isAdvanceValid
+      : (isExactMatch || isCarryForwardSplitValid || isPendingBooking)
+  );
+
+  const handleAdvancePhotoChange = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setCompressingAdvanceProof(true);
+    try {
+      const compressedDataUrl = await compressAdvanceProofImage(file, 900, 0.72);
+      setAdvanceProofImage(compressedDataUrl);
+    } catch (err) {
+      console.error('Advance proof image processing failed:', err);
+      alert(err?.message || 'Unable to process the selected image. Please try another photo.');
+    } finally {
+      setCompressingAdvanceProof(false);
+      if (e.target) e.target.value = '';
+    }
+  };
 
   const handleAutoFillSplit = (method) => {
     setPayments({
@@ -545,7 +853,7 @@ export const BookingModal = ({
       'Prepaid by District': '',
       'Razorpay (Website Bookings)': '',
       'Activity Kids': '',
-      [method]: String(finalTotalAmount)
+      [method]: String(paymentTargetAmount)
     });
     if (method === 'Prepaid by District' && (offerId === 'none' || !offerId)) {
       setOfferId('district_app');
@@ -555,7 +863,7 @@ export const BookingModal = ({
       setOfferId('activity_kids');
     }
     // Auto untick pending when full payment is filled
-    if (finalTotalAmount > 0) {
+    if (!isAdvanceActive && paymentTargetAmount > 0) {
       setIsPendingBooking(false);
     }
   };
@@ -577,7 +885,7 @@ export const BookingModal = ({
 
     // Auto untick pending checkbox if user enters payment matching or exceeding target
     const newSplitTotal = Object.values(updatedPayments).reduce((sum, val) => sum + (parseInt(val, 10) || 0), 0);
-    if (newSplitTotal >= finalTotalAmount && finalTotalAmount > 0) {
+    if (!isAdvanceActive && newSplitTotal >= paymentTargetAmount && paymentTargetAmount > 0) {
       setIsPendingBooking(false);
     }
   };
@@ -586,17 +894,46 @@ export const BookingModal = ({
     setSubmitting(true);
     const chosenCat = overrideCategory || currentEscapeCategory;
 
-    const numericPayments = {
-      Cash: parseInt(payments.Cash, 10) || 0,
-      Card: parseInt(payments.Card, 10) || 0,
-      'UPI-New Pay': parseInt(payments['UPI-New Pay'], 10) || 0,
-      'Prepaid by District': parseInt(payments['Prepaid by District'], 10) || 0,
-      'Razorpay (Website Bookings)': parseInt(payments['Razorpay (Website Bookings)'], 10) || 0,
-      'Activity Kids': parseInt(payments['Activity Kids'], 10) || 0,
-    };
+    const numericPayments = isFreeGame
+      ? {
+          Cash: 0,
+          Card: 0,
+          'UPI-New Pay': 0,
+          'Prepaid by District': 0,
+          'Razorpay (Website Bookings)': 0,
+          'Activity Kids': 0,
+        }
+      : {
+          Cash: parseInt(payments.Cash, 10) || 0,
+          Card: parseInt(payments.Card, 10) || 0,
+          'UPI-New Pay': parseInt(payments['UPI-New Pay'], 10) || 0,
+          'Prepaid by District': parseInt(payments['Prepaid by District'], 10) || 0,
+          'Razorpay (Website Bookings)': parseInt(payments['Razorpay (Website Bookings)'], 10) || 0,
+          'Activity Kids': parseInt(payments['Activity Kids'], 10) || 0,
+        };
 
     const currentSplitTotal = Object.values(numericPayments).reduce((a, b) => a + b, 0);
-    const shouldBeConfirmed = !isPendingBooking || (currentSplitTotal >= finalTotalAmount && finalTotalAmount > 0);
+    const advanceFullyPaid = finalTotalAmount > 0 ? (thisEntryAdvance + currentSplitTotal) >= finalTotalAmount : true;
+    const carryForwardFullyPaid = finalTotalAmount > 0 ? (autoAppliedCarryForward + currentSplitTotal) >= finalTotalAmount : true;
+    const shouldBeConfirmed = isFreeGame || (
+      isAdvanceActive
+        ? advanceFullyPaid
+        : hasCarryForward
+          ? (!isPendingBooking && carryForwardFullyPaid)
+          : (!isPendingBooking || (currentSplitTotal >= finalTotalAmount && finalTotalAmount > 0))
+    );
+    const isDigitalAdvance = isAdvanceActive && (advCard > 0 || advUpi > 0);
+    const shouldOverrideAdvancePool = !isAdvanceActive && isEditingExistingAdvance
+      ? false
+      : (isAdvanceActive && (!isEditingExistingAdvance || isAdvancePoolModified));
+    const entryAdvancePayments = isAdvanceActive
+      ? (isEditingExistingAdvance && !isAdvancePoolModified
+          ? getBookingAdvancePaymentsMap(editingBooking)
+          : numericAdvancePayments)
+      : { Cash: 0, Card: 0, 'UPI-New Pay': 0 };
+    const entryAdvanceMethod = isAdvanceActive
+      ? (deriveAdvanceMethodLabel(entryAdvancePayments) || derivedAdvanceMethod)
+      : null;
 
     const bookingPayload = {
       customerName: customerName.trim().toUpperCase(),
@@ -641,6 +978,30 @@ export const BookingModal = ({
       baseTotal: pricingInfo.baseTotal,
       totalAmount: finalTotalAmount,
       payments: numericPayments,
+      isAdvanceBooking: isAdvanceActive,
+      advanceNonRefundable: isAdvanceActive,
+      advanceAmount: isAdvanceActive ? thisEntryAdvance : 0,
+      advancePayments: entryAdvancePayments,
+      advanceDate: isAdvanceActive ? advanceDate : null,
+      advanceMethod: entryAdvanceMethod,
+      advancePercentage: isAdvanceActive
+        ? (isEditingExistingAdvance && !isAdvancePoolModified ? (editingBooking.advancePercentage ?? null) : advancePercentage)
+        : null,
+      advanceCardUtrLast4: isAdvanceActive && advCard > 0 ? advanceCardUtrLast4.trim().toUpperCase() : '',
+      advanceUpiUtrLast4: isAdvanceActive && advUpi > 0 ? advanceUpiUtrLast4.trim().toUpperCase() : '',
+      advanceUtrLast4: isDigitalAdvance ? combinedAdvanceUtr : '',
+      advanceProofImage: isDigitalAdvance ? (advanceProofImage || '') : '',
+      ...(!isAdvanceActive && isEditingExistingAdvance
+        ? {
+            advancePoolOverride: 0,
+            advancePoolPaymentsOverride: { Cash: 0, Card: 0, 'UPI-New Pay': 0 }
+          }
+        : shouldOverrideAdvancePool
+          ? {
+              advancePoolOverride: advanceAmountNum,
+              advancePoolPaymentsOverride: numericAdvancePayments
+            }
+          : {}),
       status: shouldBeConfirmed ? 'Confirmed' : 'Pending'
     };
 
@@ -685,8 +1046,13 @@ export const BookingModal = ({
               {editingBooking ? <Edit3 className="w-5 h-5 sm:w-6 sm:h-6" /> : activeVenue === VENUES.ESCAPE_TIME ? <Lock className="w-5 h-5 sm:w-6 sm:h-6" /> : <Gamepad2 className="w-5 h-5 sm:w-6 sm:h-6" />}
             </div>
             <div>
-              <h2 className="text-lg sm:text-2xl font-black text-slate-900 tracking-tight">
-                {editingBooking ? 'Edit Game Entry' : 'New Game Entry'}
+              <h2 className="text-lg sm:text-2xl font-black text-slate-900 tracking-tight flex items-center gap-2 flex-wrap">
+                <span>{editingBooking ? 'Edit Game Entry' : 'New Game Entry'}</span>
+                {customerDateTotals.totalAdvancePaid > 0 && (
+                  <span className="text-[11px] font-mono font-black px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300">
+                    Total Adv Paid: ₹{customerDateTotals.totalAdvancePaid.toLocaleString()} • Left to Collect: ₹{customerDateTotals.remainingLeftToCollect.toLocaleString()}
+                  </span>
+                )}
               </h2>
               <p className="text-[11px] sm:text-sm text-slate-600 font-mono font-semibold">
                 {activeVenue} • Fast Entry Form
@@ -710,9 +1076,16 @@ export const BookingModal = ({
             
             {/* Name */}
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5 uppercase tracking-wider">
-                Customer Name <span className="text-red-600">*</span>
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-1.5 flex-wrap">
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
+                  Customer Name <span className="text-red-600">*</span>
+                </label>
+                {customerDateTotals.totalAdvancePaid > 0 && (
+                  <span className="text-[10px] font-mono font-black px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300">
+                    Total Adv Paid: ₹{customerDateTotals.totalAdvancePaid.toLocaleString()} • Left to Collect: ₹{customerDateTotals.remainingLeftToCollect.toLocaleString()}
+                  </span>
+                )}
+              </div>
               <div className="relative">
                 <User className="w-4 h-4 text-slate-500 absolute left-3.5 top-3.5" />
                 <input
@@ -747,28 +1120,36 @@ export const BookingModal = ({
                     <div className="px-3 py-1.5 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
                       Matching Same-Day Entry ({matchingNameSuggestions.length})
                     </div>
-                    {matchingNameSuggestions.map((s) => (
-                      <button
-                        key={s.name}
-                        type="button"
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => handleSelectCustomerSuggestion(s)}
-                        className="w-full px-3 py-2 text-left hover:bg-cyan-50 transition-colors flex items-center justify-between gap-2"
-                      >
-                        <div className="min-w-0">
-                          <div className="text-xs font-extrabold text-slate-900 truncate">{s.name}</div>
-                          {s.gameName && (
-                            <div className="text-[10px] text-slate-500 truncate">
-                              {s.gameName}{s.timeSlot ? ` • ${s.timeSlot}` : ''}
-                            </div>
-                          )}
-                        </div>
-                        <div className="text-right shrink-0 font-mono text-[11px] font-bold text-cyan-800">
-                          {s.phone && <div>{s.phone}</div>}
-                          {s.paxCount && <div className="text-[10px] text-slate-600">{s.paxCount} Pax</div>}
-                        </div>
-                      </button>
-                    ))}
+                    {matchingNameSuggestions.map((s) => {
+                      const sTotals = getCustomerDateTotals(bookings, { customerName: s.name, phone: s.phone, date });
+                      return (
+                        <button
+                          key={s.name}
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => handleSelectCustomerSuggestion(s)}
+                          className="w-full px-3 py-2 text-left hover:bg-cyan-50 transition-colors flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-extrabold text-slate-900 truncate">{s.name}</div>
+                            {s.gameName && (
+                              <div className="text-[10px] text-slate-500 truncate">
+                                {s.gameName}{s.timeSlot ? ` • ${s.timeSlot}` : ''}
+                              </div>
+                            )}
+                            {sTotals.totalAdvancePaid > 0 && (
+                              <div className="text-[10px] font-mono font-bold text-emerald-700 truncate">
+                                Total Adv Paid: ₹{sTotals.totalAdvancePaid.toLocaleString()} • Left to Collect: ₹{sTotals.remainingLeftToCollect.toLocaleString()}
+                              </div>
+                            )}
+                          </div>
+                          <div className="text-right shrink-0 font-mono text-[11px] font-bold text-cyan-800">
+                            {s.phone && <div>{s.phone}</div>}
+                            {s.paxCount && <div className="text-[10px] text-slate-600">{s.paxCount} Pax</div>}
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -820,28 +1201,36 @@ export const BookingModal = ({
                     <div className="px-3 py-1.5 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
                       Matching Same-Day Entry ({matchingPhoneSuggestions.length})
                     </div>
-                    {matchingPhoneSuggestions.map((s) => (
-                      <button
-                        key={s.name}
-                        type="button"
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => handleSelectCustomerSuggestion(s)}
-                        className="w-full px-3 py-2 text-left hover:bg-cyan-50 transition-colors flex items-center justify-between gap-2"
-                      >
-                        <div className="min-w-0">
-                          <div className="text-xs font-extrabold text-slate-900 truncate">{s.name}</div>
-                          {s.gameName && (
-                            <div className="text-[10px] text-slate-500 truncate">
-                              {s.gameName}{s.timeSlot ? ` • ${s.timeSlot}` : ''}
-                            </div>
-                          )}
-                        </div>
-                        <div className="text-right shrink-0 font-mono text-[11px] font-bold text-cyan-800">
-                          {s.phone && <div>{s.phone}</div>}
-                          {s.paxCount && <div className="text-[10px] text-slate-600">{s.paxCount} Pax</div>}
-                        </div>
-                      </button>
-                    ))}
+                    {matchingPhoneSuggestions.map((s) => {
+                      const sTotals = getCustomerDateTotals(bookings, { customerName: s.name, phone: s.phone, date });
+                      return (
+                        <button
+                          key={s.name}
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => handleSelectCustomerSuggestion(s)}
+                          className="w-full px-3 py-2 text-left hover:bg-cyan-50 transition-colors flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-extrabold text-slate-900 truncate">{s.name}</div>
+                            {s.gameName && (
+                              <div className="text-[10px] text-slate-500 truncate">
+                                {s.gameName}{s.timeSlot ? ` • ${s.timeSlot}` : ''}
+                              </div>
+                            )}
+                            {sTotals.totalAdvancePaid > 0 && (
+                              <div className="text-[10px] font-mono font-bold text-emerald-700 truncate">
+                                Total Adv Paid: ₹{sTotals.totalAdvancePaid.toLocaleString()} • Left to Collect: ₹{sTotals.remainingLeftToCollect.toLocaleString()}
+                              </div>
+                            )}
+                          </div>
+                          <div className="text-right shrink-0 font-mono text-[11px] font-bold text-cyan-800">
+                            {s.phone && <div>{s.phone}</div>}
+                            {s.paxCount && <div className="text-[10px] text-slate-600">{s.paxCount} Pax</div>}
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -1439,30 +1828,390 @@ export const BookingModal = ({
             </div>
           </div>
 
-          {/* Pending Option */}
+          {/* Booking Payment Mode Toggles: Pending vs Shortcut-Enabled Advance Booking */}
           {!isFreeGame && (
-            <div className="p-3.5 sm:p-4 rounded-2xl bg-amber-100/80 border border-amber-300 flex items-center justify-between">
-              <label className="flex items-center gap-3 cursor-pointer text-xs sm:text-sm font-bold text-amber-950">
-                <input
-                  type="checkbox"
-                  checked={isPendingBooking}
-                  onChange={(e) => setIsPendingBooking(e.target.checked)}
-                  className="w-4 h-4 rounded bg-white border-amber-400 text-amber-600 focus:ring-amber-500 cursor-pointer"
-                />
-                <Clock3 className="w-4 h-4 text-amber-700 shrink-0" />
-                <span>Save as Advance / Pending Game (Collect Payment Later)</span>
-              </label>
+            <div className="space-y-3">
+              <div className={`grid grid-cols-1 ${showAdvanceOption ? 'sm:grid-cols-2' : ''} gap-3`}>
+                <label className={`p-3.5 rounded-2xl border flex items-center justify-between flex-wrap gap-2 cursor-pointer text-xs sm:text-sm font-bold transition-all ${
+                  isPendingBooking
+                    ? 'bg-amber-100 border-amber-400 text-amber-950 shadow-sm'
+                    : 'bg-amber-50/70 border-amber-200 text-amber-900 hover:bg-amber-100/70'
+                }`}>
+                  <span className="flex items-center gap-3">
+                    <input
+                      type="checkbox"
+                      checked={isPendingBooking}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setIsPendingBooking(checked);
+                        if (checked) setIsAdvanceBooking(false);
+                      }}
+                      className="w-4 h-4 rounded bg-white border-amber-400 text-amber-600 focus:ring-amber-500 cursor-pointer"
+                    />
+                    <Clock3 className="w-4 h-4 text-amber-700 shrink-0" />
+                    <span>Save as Pending Game (Collect Payment Later)</span>
+                  </span>
+                  {!showAdvanceOption && (
+                    <span
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                      }}
+                      className="inline-flex items-center gap-1 text-[10px] sm:text-[11px] font-mono font-bold text-amber-800/90 bg-white/85 px-2 py-1 rounded-lg border border-amber-300/80 shadow-2xs"
+                    >
+                      <span>Advance:</span>
+                      <kbd className="px-1 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-950 font-black">Ctrl</kbd>
+                      <span>+</span>
+                      <kbd className="px-1 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-950 font-black">Alt</kbd>
+                      <span>+</span>
+                      <kbd className="px-1 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-950 font-black">P</kbd>
+                    </span>
+                  )}
+                </label>
+
+                {showAdvanceOption && (
+                  <label className={`p-3.5 rounded-2xl border flex items-center gap-3 cursor-pointer text-xs sm:text-sm font-bold transition-all ${
+                    isAdvanceBooking
+                      ? 'bg-emerald-100 border-emerald-500 text-emerald-950 shadow-sm'
+                      : 'bg-emerald-50/70 border-emerald-300 text-emerald-900 hover:bg-emerald-100/70'
+                  }`}>
+                    <input
+                      type="checkbox"
+                      checked={isAdvanceBooking}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setIsAdvanceBooking(checked);
+                        if (checked) {
+                          setIsPendingBooking(false);
+                          if (!advanceDate) setAdvanceDate(getLocalDateString());
+                        }
+                      }}
+                      className="w-4 h-4 rounded bg-white border-emerald-500 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                    />
+                    <Banknote className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <span>Advance Booking Payment (Saved as Pending Until Full Balance Paid)</span>
+                  </label>
+                )}
+              </div>
+
+              {/* Advance Booking Payment Panel */}
+              {showAdvanceOption && isAdvanceBooking && (
+                <div className="p-4 rounded-2xl bg-emerald-50/90 border-2 border-emerald-400 space-y-4 shadow-sm">
+                  <div className="flex items-center justify-between flex-wrap gap-2 pb-2 border-b border-emerald-200">
+                    <div className="flex items-center gap-2">
+                      <ShieldCheck className="w-4 h-4 text-emerald-700" />
+                      <span className="text-xs sm:text-sm font-black text-emerald-950 uppercase tracking-wide">
+                        Advance Booking Payment Details
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-mono font-bold px-2.5 py-1 rounded-full bg-emerald-700 text-white shadow-2xs">
+                      Advance Booking Payment • Saved as Pending Until Complete Balance Paid
+                    </span>
+                  </div>
+
+                  {customerAdvanceSummary.siblingsAdvanceTotal > 0 && (
+                    <div className="p-2.5 rounded-xl bg-cyan-50 border border-cyan-300 text-[11px] font-bold text-cyan-950">
+                      {editingBooking
+                        ? `Combined Advance Across Customer's Games on ${date}: This Game ₹${(Number(editingBooking.advanceAmount) || 0).toLocaleString()} + Other Games ₹${customerAdvanceSummary.siblingsAdvanceTotal.toLocaleString()} (Editing total pool rebalances across all games)`
+                        : `Other games on ${date} already have ₹${customerAdvanceSummary.siblingsAdvanceTotal.toLocaleString()} advance. Enter the combined total advance here to rebalance across all games on save.`}
+                    </div>
+                  )}
+
+                  {/* Advance Date & Multi-Payment Split Advance Inputs */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                    <div
+                      onClick={(e) => {
+                        const inp = e.currentTarget.querySelector('input[type="date"]');
+                        try { inp?.showPicker(); } catch (_) {}
+                      }}
+                      className="p-3 rounded-xl bg-white border border-emerald-300 cursor-pointer"
+                    >
+                      <label className="block text-[11px] font-black text-emerald-900 mb-1 uppercase tracking-wider flex items-center gap-1 cursor-pointer">
+                        <CalendarIcon className="w-3.5 h-3.5 text-emerald-700" /> Advance Paid Date <span className="text-red-600">*</span>
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        value={advanceDate}
+                        onClick={(e) => { try { e.target.showPicker(); } catch (_) {} }}
+                        onChange={(e) => setAdvanceDate(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-emerald-50/50 border border-emerald-200 text-xs sm:text-sm font-mono font-bold text-slate-900 focus:outline-none cursor-pointer"
+                      />
+                    </div>
+
+                    <div className="p-3 rounded-xl bg-white border border-emerald-300 space-y-2 sm:col-span-2">
+                      <div className="flex items-center justify-between flex-wrap gap-2">
+                        <label className="text-[11px] font-black text-emerald-900 uppercase tracking-wider">
+                          Advance Split Payment (₹) <span className="text-red-600">*</span>
+                        </label>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[11px] font-mono font-bold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded">
+                            Bill: ₹{finalTotalAmount.toLocaleString()}
+                          </span>
+                          <span className="text-[11px] font-mono font-black text-emerald-950 bg-emerald-200 px-2 py-0.5 rounded">
+                            Advance Paid Total: ₹{advanceAmountNum.toLocaleString()}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Quick % Presets + 100% Method Auto-Fill Pills */}
+                      <div className="flex items-center justify-between flex-wrap gap-2">
+                        <div className="flex items-center gap-1 flex-wrap">
+                          {[15, 20, 25, 50].map((pct) => (
+                            <button
+                              key={pct}
+                              type="button"
+                              onClick={() => {
+                                const targetKey = lastAdvanceMethod || 'UPI-New Pay';
+                                setIsAdvancePoolModified(true);
+                                setAdvancePercentage(pct);
+                                setAdvancePayments({
+                                  Cash: '',
+                                  Card: '',
+                                  'UPI-New Pay': '',
+                                  [targetKey]: finalTotalAmount > 0 ? String(Math.round((finalTotalAmount * pct) / 100)) : ''
+                                });
+                              }}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-extrabold border transition-all ${
+                                advancePercentage === pct
+                                  ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
+                                  : 'bg-emerald-50 text-emerald-900 border-emerald-200 hover:bg-emerald-100'
+                              }`}
+                            >
+                              {pct}%
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="flex items-center gap-1 flex-wrap">
+                          {ADVANCE_METHODS.map((method) => (
+                            <button
+                              key={method}
+                              type="button"
+                              onClick={() => {
+                                setIsAdvancePoolModified(true);
+                                setAdvancePercentage(null);
+                                setLastAdvanceMethod(method);
+                                setAdvancePayments({
+                                  Cash: '',
+                                  Card: '',
+                                  'UPI-New Pay': '',
+                                  [method]: finalTotalAmount > 0 ? String(finalTotalAmount) : ''
+                                });
+                              }}
+                              className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-emerald-100 text-slate-800 hover:text-emerald-950 border border-slate-300 hover:border-emerald-400 text-[10px] sm:text-[11px] font-mono font-bold transition-all"
+                            >
+                              100% {method === 'UPI-New Pay' ? 'UPI' : method}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* 3 Advance Split Inputs: Cash, Card, UPI-New Pay */}
+                      <div className="grid grid-cols-3 gap-2">
+                        {ADVANCE_METHODS.map((method) => (
+                          <div key={method} className="bg-slate-50 p-2 rounded-lg border border-emerald-200">
+                            <label className="block text-[10px] font-black text-emerald-900 truncate mb-1">
+                              {method} (₹)
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              placeholder="0"
+                              value={advancePayments[method]}
+                              onChange={(e) => {
+                                setIsAdvancePoolModified(true);
+                                setAdvancePercentage(null);
+                                setLastAdvanceMethod(method);
+                                setAdvancePayments((prev) => ({
+                                  ...prev,
+                                  [method]: e.target.value
+                                }));
+                              }}
+                              onWheel={(e) => e.target.blur()}
+                              className="w-full px-2.5 py-1.5 rounded-md bg-white border border-emerald-300 text-xs sm:text-sm font-mono font-black text-slate-900 placeholder-slate-400 focus:border-emerald-600 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                            />
+                          </div>
+                        ))}
+                      </div>
+
+                      {advanceMethodSummaryText && (
+                        <div className="text-[11px] font-mono font-bold text-emerald-900">
+                          Advance Split: {advanceMethodSummaryText}
+                        </div>
+                      )}
+
+                      {excessCarryForwardOut > 0 && (
+                        <div className="p-2 rounded-lg bg-amber-50 border border-amber-300 text-[11px] font-bold text-amber-900 leading-snug">
+                          ₹{finalTotalAmount.toLocaleString()} covers this game • ₹{excessCarryForwardOut.toLocaleString()} excess advance will automatically carry forward to {customerName.trim() || 'this customer'}&apos;s next game on {date}.
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Card / UPI 4-Digit UTR(s) & Optional Proof Upload */}
+                  {(advCard > 0 || advUpi > 0) && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
+                      <div className="p-3 rounded-xl bg-white border border-emerald-300 space-y-2.5">
+                        {advCard > 0 && (
+                          <div className="space-y-1">
+                            <label className="block text-[11px] font-black text-emerald-950 uppercase tracking-wider">
+                              Card UTR Last 4 Digits <span className="text-red-600">*</span>
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              maxLength={4}
+                              placeholder="e.g. 1234"
+                              value={advanceCardUtrLast4}
+                              onChange={(e) => setAdvanceCardUtrLast4(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4))}
+                              className="w-full px-3 py-2 rounded-lg bg-slate-50 border border-emerald-300 text-sm font-mono font-black tracking-[0.25em] text-slate-900 placeholder:tracking-normal placeholder:font-medium placeholder-slate-400 focus:border-emerald-600 focus:outline-none uppercase"
+                            />
+                          </div>
+                        )}
+                        {advUpi > 0 && (
+                          <div className="space-y-1">
+                            <label className="block text-[11px] font-black text-emerald-950 uppercase tracking-wider">
+                              UPI UTR Last 4 Digits <span className="text-red-600">*</span>
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              maxLength={4}
+                              placeholder="e.g. 4829"
+                              value={advanceUpiUtrLast4}
+                              onChange={(e) => setAdvanceUpiUtrLast4(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4))}
+                              className="w-full px-3 py-2 rounded-lg bg-slate-50 border border-emerald-300 text-sm font-mono font-black tracking-[0.25em] text-slate-900 placeholder:tracking-normal placeholder:font-medium placeholder-slate-400 focus:border-emerald-600 focus:outline-none uppercase"
+                            />
+                          </div>
+                        )}
+                        <p className="text-[11px] font-semibold text-emerald-800">
+                          Enter last 4 digits ONLY of Card/UPI UTR ID (for closing verification)
+                        </p>
+                      </div>
+
+                      <div className="p-3 rounded-xl bg-white border border-emerald-300 space-y-2">
+                        <label className="block text-[11px] font-black text-emerald-950 uppercase tracking-wider flex items-center gap-1.5">
+                          <ImageIcon className="w-3.5 h-3.5 text-emerald-700" />
+                          <span>UTR / Payment Screenshot</span>
+                        </label>
+                        <input
+                          ref={advancePhotoInputRef}
+                          type="file"
+                          accept="image/*"
+                          onChange={handleAdvancePhotoChange}
+                          className="hidden"
+                        />
+
+                        {advanceProofImage ? (
+                          <div className="flex items-center gap-3">
+                            <img
+                              src={advanceProofImage}
+                              alt="Advance Payment Proof"
+                              onClick={() => setShowAdvanceProofPreview(true)}
+                              className="w-14 h-14 object-cover rounded-lg border border-emerald-300 cursor-pointer hover:opacity-90 shrink-0 shadow-2xs"
+                            />
+                            <div className="flex flex-wrap gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setShowAdvanceProofPreview(true)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-100 hover:bg-emerald-200 text-emerald-900 text-[11px] font-bold border border-emerald-300"
+                              >
+                                <Eye className="w-3 h-3" /> View Full
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => advancePhotoInputRef.current?.click()}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-bold border border-slate-300"
+                              >
+                                <Upload className="w-3 h-3" /> Replace Photo
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAdvanceProofImage('');
+                                  if (advancePhotoInputRef.current) advancePhotoInputRef.current.value = '';
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 text-[11px] font-bold border border-red-200"
+                              >
+                                <Trash2 className="w-3 h-3" /> Remove Photo
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={compressingAdvanceProof}
+                            onClick={() => advancePhotoInputRef.current?.click()}
+                            className="w-full py-2 px-3 rounded-lg border border-dashed border-emerald-400 bg-emerald-50/70 hover:bg-emerald-100 text-emerald-900 text-xs font-bold flex items-center justify-center gap-2 transition-all"
+                          >
+                            <Upload className="w-4 h-4 text-emerald-700" />
+                            <span>{compressingAdvanceProof ? 'Compressing image...' : 'Choose Screenshot / Photo'}</span>
+                          </button>
+                        )}
+                        <p className="text-[11px] font-semibold text-slate-600">
+                          Upload UTR / Payment Screenshot (Optional — visible to night closing staff)
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Live Balance Summary */}
+                  <div className="p-3 rounded-xl bg-white border border-emerald-300 flex items-center justify-between flex-wrap gap-2">
+                    <div className="text-xs font-bold text-slate-700">
+                      {isEditingExistingAdvance && !isAdvancePoolModified && customerAdvanceSummary.siblingsAdvanceTotal > 0 ? (
+                        <>
+                          This Game&apos;s Advance Share: <span className="font-mono font-black text-emerald-700">₹{thisEntryAdvance.toLocaleString()}</span>
+                          <span className="text-[11px] text-slate-500 ml-1">(Combined Pool: ₹{advanceAmountNum.toLocaleString()})</span>
+                        </>
+                      ) : (
+                        <>
+                          Advance Paid: <span className="font-mono font-black text-emerald-700">₹{thisEntryAdvance.toLocaleString()}</span>
+                        </>
+                      )}
+                      <span className="mx-2 text-slate-300">•</span>
+                      <span>Remaining Balance Due on Game Day:</span>
+                    </div>
+                    <span className="text-sm font-mono font-black text-amber-800 bg-amber-100 px-3 py-1 rounded-lg border border-amber-300">
+                      ₹{balanceDueOnGameDay.toLocaleString()}
+                    </span>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
           {/* Split Payment Section */}
           <div className={`p-4 rounded-2xl bg-slate-100/90 border transition-all ${
-            isPendingBooking ? 'opacity-80 border-amber-300 bg-amber-50' : 'border-slate-300'
+            isAdvanceActive || hasCarryForward
+              ? 'border-emerald-300 bg-emerald-50/40'
+              : isPendingBooking
+                ? 'opacity-80 border-amber-300 bg-amber-50'
+                : 'border-slate-300'
           }`}>
-            <div className="flex items-center justify-between mb-3">
-              <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-slate-800">
+            {hasCarryForward && (
+              <div className="mb-3 p-3 rounded-xl bg-gradient-to-r from-emerald-100 to-cyan-100 border border-emerald-400 text-xs font-bold text-emerald-950 flex items-start gap-2 shadow-2xs">
+                <Zap className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                <span>
+                  ⚡ Auto-Carry Forward Advance Detected: ₹{availableCarryForward.amount.toLocaleString()} unused from {(customerName.trim() || 'this customer')}&apos;s advance (paid {availableCarryForward.advanceDate || 'earlier'} via {availableCarryForward.advanceMethod || 'Advance'}{availableCarryForward.advanceUtrLast4 ? ` • ****${availableCarryForward.advanceUtrLast4}` : ''}) — ₹{autoAppliedCarryForward.toLocaleString()} will automatically apply when you save!
+                </span>
+              </div>
+            )}
+
+            <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
+              <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-slate-800 flex-wrap">
                 <CreditCard className="w-4 h-4 text-cyan-700" />
-                <span>Split Payment Entry</span>
+                <span>{isAdvanceActive || hasCarryForward ? 'Game-Day Balance Payment Entry' : 'Split Payment Entry'}</span>
+                {isAdvanceActive && (
+                  <span className="text-[11px] font-mono font-black px-2.5 py-0.5 rounded-full bg-amber-200 text-amber-950 border border-amber-400">
+                    Balance Due on Game Day: ₹{balanceDueOnGameDay.toLocaleString()}
+                  </span>
+                )}
+                {hasCarryForward && (
+                  <span className="text-[11px] font-mono font-black px-2.5 py-0.5 rounded-full bg-emerald-200 text-emerald-950 border border-emerald-400">
+                    Remaining After Carry-Forward: ₹{balanceAfterCarryForward.toLocaleString()}
+                  </span>
+                )}
               </div>
               {!isFreeGame && (
                 <div className="text-xs text-slate-600 font-semibold flex items-center gap-1 flex-wrap">
@@ -1492,7 +2241,7 @@ export const BookingModal = ({
                     type="number"
                     min="0"
                     disabled={isFreeGame}
-                    placeholder={isFreeGame ? '₹0 (Free)' : 'Enter amount'}
+                    placeholder={isFreeGame ? '₹0 (Free)' : isAdvanceActive ? '₹0 if paid on game day' : 'Enter amount'}
                     value={isFreeGame ? '' : payments[method]}
                     onChange={(e) => handlePaymentChange(method, e.target.value)}
                     onWheel={(e) => e.target.blur()}
@@ -1508,16 +2257,24 @@ export const BookingModal = ({
                 ? 'bg-indigo-100 border-indigo-300 text-indigo-950'
                 : isComplimentary
                   ? 'bg-purple-100 border-purple-300 text-purple-950'
-                  : isExactMatch
-                    ? 'bg-emerald-100 border-emerald-300 text-emerald-950'
-                    : 'bg-amber-100 border-amber-300 text-amber-950'
+                  : isAdvanceActive
+                    ? (isAdvanceValid && isAdvanceFullySettled)
+                      ? 'bg-emerald-100 border-emerald-300 text-emerald-950'
+                      : 'bg-amber-100 border-amber-300 text-amber-950'
+                    : hasCarryForward
+                      ? (isCarryForwardSplitValid && isCarryForwardFullySettled)
+                        ? 'bg-emerald-100 border-emerald-300 text-emerald-950'
+                        : 'bg-amber-100 border-amber-300 text-amber-950'
+                      : isExactMatch
+                        ? 'bg-emerald-100 border-emerald-300 text-emerald-950'
+                        : 'bg-amber-100 border-amber-300 text-amber-950'
             }`}>
               <div className="flex items-center gap-2.5">
                 {isStaffGame ? (
                   <UserCheck className="w-5 h-5 text-indigo-700 shrink-0" />
                 ) : isComplimentary ? (
                   <Gift className="w-5 h-5 text-purple-700 shrink-0" />
-                ) : isExactMatch ? (
+                ) : (isAdvanceActive ? (isAdvanceValid && isAdvanceFullySettled) : hasCarryForward ? (isCarryForwardSplitValid && isCarryForwardFullySettled) : isExactMatch) ? (
                   <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0" />
                 ) : (
                   <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0" />
@@ -1528,16 +2285,44 @@ export const BookingModal = ({
                       ? `STAFF GAME (100% OFF) - ₹0 PAYMENT COLLECTED${activeVenue === VENUES.ESCAPE_TIME ? ` [${currentEscapeCategory} Category]` : ''}`
                       : isComplimentary
                         ? `COMPLIMENTARY GAME (UNDER 5 YEARS) - NO PAYMENT COLLECTED${activeVenue === VENUES.ESCAPE_TIME ? ` [${currentEscapeCategory} Category]` : ''}`
-                        : isExactMatch
-                          ? 'EXACT MATCH - READY TO SAVE'
-                          : isPendingBooking
-                            ? 'ADVANCE ENTRY - PENDING PAYMENT'
-                            : remainingAmount > 0
-                              ? `UNPAID: ₹${remainingAmount.toLocaleString()}`
-                              : `OVERPAID: ₹${Math.abs(remainingAmount.toLocaleString())}`}
+                        : isAdvanceActive
+                          ? !isAdvanceAmountValid
+                            ? 'ENTER VALID ADVANCE AMOUNT (GREATER THAN ₹0)'
+                            : !isAdvanceDateValid
+                              ? 'SELECT ADVANCE PAID DATE'
+                              : !isAdvanceUtrValid
+                                ? `ENTER LAST 4 DIGITS OF ${!isCardUtrValid && !isUpiUtrValid ? 'CARD & UPI' : !isCardUtrValid ? 'CARD' : 'UPI'} UTR / REF ID`
+                                : !isAdvanceSplitValid
+                                  ? `GAME-DAY SPLIT EXCEEDS BALANCE DUE BY ₹${(splitTotal - balanceDueOnGameDay).toLocaleString()}`
+                                  : isAdvanceFullySettled
+                                    ? (excessCarryForwardOut > 0
+                                      ? `FULL PAYMENT SETTLED — SAVED AS CONFIRMED (₹${excessCarryForwardOut.toLocaleString()} EXCESS CARRIES FORWARD)`
+                                      : 'FULL PAYMENT SETTLED — SAVED AS CONFIRMED')
+                                    : 'ADVANCE COLLECTED — SAVED AS PENDING'
+                          : hasCarryForward
+                            ? !isCarryForwardSplitValid
+                              ? `SPLIT EXCEEDS REMAINING BALANCE AFTER ADVANCE BY ₹${(splitTotal - balanceAfterCarryForward).toLocaleString()}`
+                              : isCarryForwardFullySettled
+                                ? 'FULL PAYMENT SETTLED — SAVED AS CONFIRMED'
+                                : 'ADVANCE COLLECTED — SAVED AS PENDING'
+                            : isExactMatch
+                              ? 'EXACT MATCH - READY TO SAVE'
+                              : isPendingBooking
+                                ? 'PENDING ENTRY - COLLECT PAYMENT LATER'
+                                : remainingAmount > 0
+                                  ? `UNPAID: ₹${remainingAmount.toLocaleString()}`
+                                  : `OVERPAID: ₹${Math.abs(remainingAmount).toLocaleString()}`}
                   </div>
                   <div className="text-[10px] sm:text-xs text-slate-700 font-mono font-semibold mt-0.5">
-                    Split Paid: ₹{splitTotal.toLocaleString()} / Target Total: ₹{finalTotalAmount.toLocaleString()}
+                    {isAdvanceActive
+                      ? isAdvanceFullySettled
+                        ? `Advance Paid: ₹${Math.min(thisEntryAdvance, finalTotalAmount).toLocaleString()} • Game-Day Paid: ₹${splitTotal.toLocaleString()} / Bill: ₹${finalTotalAmount.toLocaleString()}`
+                        : `Advance Paid: ₹${thisEntryAdvance.toLocaleString()} • Remaining Balance Due: ₹${Math.max(0, balanceDueOnGameDay - splitTotal).toLocaleString()} — Excluded from Total Sale until full payment`
+                      : hasCarryForward
+                        ? isCarryForwardFullySettled
+                          ? `Carry-Forward Applied: ₹${autoAppliedCarryForward.toLocaleString()} • Game-Day Paid: ₹${splitTotal.toLocaleString()} / Bill: ₹${finalTotalAmount.toLocaleString()}`
+                          : `Advance Paid: ₹${autoAppliedCarryForward.toLocaleString()} • Remaining Balance Due: ₹${Math.max(0, balanceAfterCarryForward - splitTotal).toLocaleString()} — Excluded from Total Sale until full payment`
+                        : `Split Paid: ₹${splitTotal.toLocaleString()} / Target Total: ₹${finalTotalAmount.toLocaleString()}`}
                   </div>
                 </div>
               </div>
@@ -1614,6 +2399,14 @@ export const BookingModal = ({
                     ? 'bg-indigo-600 hover:bg-indigo-700 active:scale-95'
                     : isComplimentary
                       ? 'bg-purple-600 hover:bg-purple-700 active:scale-95'
+                  : isAdvanceActive
+                    ? (isAdvanceFullySettled
+                      ? 'bg-emerald-600 hover:bg-emerald-700 active:scale-95'
+                      : 'bg-amber-600 hover:bg-amber-700 active:scale-95')
+                    : hasCarryForward && !isPendingBooking
+                      ? (isCarryForwardFullySettled
+                        ? 'bg-emerald-600 hover:bg-emerald-700 active:scale-95'
+                        : 'bg-amber-600 hover:bg-amber-700 active:scale-95')
                       : isPendingBooking
                         ? 'bg-amber-600 hover:bg-amber-700 active:scale-95'
                         : 'bg-emerald-600 hover:bg-emerald-700 active:scale-95'
@@ -1621,13 +2414,56 @@ export const BookingModal = ({
               }`}
             >
               <CheckCircle2 className="w-4 h-4" />
-              <span>{isStaffGame ? 'Submit Staff Game (100% OFF)' : isComplimentary ? 'Submit Complimentary Game' : isPendingBooking ? 'Save Pending Game' : editingBooking ? 'Update Game Entry' : 'Submit & Save Game'}</span>
+              <span>
+                {isStaffGame
+                  ? 'Submit Staff Game (100% OFF)'
+                  : isComplimentary
+                    ? 'Submit Complimentary Game'
+                    : isAdvanceActive
+                      ? (isAdvanceFullySettled ? 'Confirm & Save Full Payment' : 'Save Pending Advance Entry')
+                      : hasCarryForward && !isPendingBooking
+                        ? (isCarryForwardFullySettled ? 'Confirm & Save Full Payment' : 'Save Pending Advance Entry')
+                        : isPendingBooking
+                          ? 'Save Pending Game'
+                          : editingBooking
+                            ? 'Update Game Entry'
+                            : 'Submit & Save Game'}
+              </span>
             </button>
           </div>
 
         </form>
 
       </div>
+
+      {/* Advance Proof Lightbox Preview */}
+      {showAdvanceProofPreview && advanceProofImage && (
+        <div
+          onClick={() => setShowAdvanceProofPreview(false)}
+          className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl max-w-2xl w-full p-4 shadow-2xl border border-slate-300 space-y-3"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+              <span className="text-sm font-black text-slate-900">
+                Advance Payment Proof ({derivedAdvanceMethod || 'Advance'}{combinedAdvanceUtr ? ` • UTR ****${combinedAdvanceUtr}` : ''})
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowAdvanceProofPreview(false)}
+                className="p-1.5 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="max-h-[75vh] overflow-auto flex justify-center bg-slate-100 rounded-xl p-2">
+              <img src={advanceProofImage} alt="Advance Payment Proof Full" className="max-w-full max-h-[70vh] object-contain rounded-lg" />
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Category Cross-Verification Modal Before Saving Complimentary Game (Escape Time) */}
       {showComplimentaryCategoryConfirm && (

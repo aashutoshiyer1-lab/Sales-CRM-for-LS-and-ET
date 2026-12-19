@@ -20,6 +20,7 @@ import { SalesDashboard } from './components/SalesDashboard';
 import { ClosingReportDashboard } from './components/ClosingReportDashboard';
 import { BookingModal } from './components/BookingModal';
 import { BookingDetailModal } from './components/BookingDetailModal';
+import { reconcileCustomerAdvanceCarryForward } from './utils/advanceCarryForward';
 
 export function App() {
   const [isLoggedIn, setIsLoggedIn] = useState(() => {
@@ -126,10 +127,47 @@ export function App() {
   // Save/Update with Optimistic UI Update (0ms instant local rendering) + background cloud sync
   const handleSaveOrUpdateBooking = async (bookingPayload, bookingId) => {
     try {
+      const extractSiblingAdvancePatch = (sib) => ({
+        isAdvanceBooking: Boolean(sib.isAdvanceBooking),
+        advanceNonRefundable: Boolean(sib.advanceNonRefundable),
+        advanceAmount: Number(sib.advanceAmount) || 0,
+        advancePayments: sib.advancePayments || { Cash: 0, Card: 0, 'UPI-New Pay': 0 },
+        advanceDate: sib.advanceDate ?? null,
+        advanceMethod: sib.advanceMethod ?? null,
+        advancePercentage: sib.advancePercentage ?? null,
+        advanceCardUtrLast4: sib.advanceCardUtrLast4 ?? '',
+        advanceUpiUtrLast4: sib.advanceUpiUtrLast4 ?? '',
+        advanceUtrLast4: sib.advanceUtrLast4 ?? '',
+        advanceProofImage: sib.advanceProofImage ?? '',
+        status: sib.status
+      });
+
       if (bookingId) {
+        const existing = bookings.find(b => b.id === bookingId) || {};
+        const updatedRecord = {
+          ...existing,
+          ...bookingPayload,
+          id: bookingId,
+          updatedAt: new Date().toISOString()
+        };
+        const { reconciledChangedBooking, updatedSiblings, nextBookings } =
+          reconcileCustomerAdvanceCarryForward(bookings, updatedRecord);
+
         // Optimistic update for instant local reflection
-        setBookings(prev => prev.map(b => b.id === bookingId ? { ...b, ...bookingPayload, updatedAt: new Date().toISOString() } : b));
-        await updateBooking(bookingId, bookingPayload);
+        setBookings(nextBookings);
+
+        const {
+          id: _ignoreId,
+          advancePoolOverride: _ignorePool,
+          advancePoolPaymentsOverride: _ignorePayPool,
+          ...changedFields
+        } = reconciledChangedBooking;
+        await updateBooking(bookingId, changedFields);
+        if (updatedSiblings.length > 0) {
+          await Promise.all(
+            updatedSiblings.map((sib) => updateBooking(sib.id, extractSiblingAdvancePatch(sib)))
+          );
+        }
       } else {
         // Create optimistic entry with unique ID for instant local display
         const tempId = `booking-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`;
@@ -138,8 +176,21 @@ export function App() {
           ...bookingPayload,
           createdAt: new Date().toISOString()
         };
-        setBookings(prev => [newBooking, ...prev]);
-        await saveBooking(newBooking);
+        const { reconciledChangedBooking, updatedSiblings, nextBookings } =
+          reconcileCustomerAdvanceCarryForward(bookings, newBooking);
+
+        setBookings(nextBookings);
+        const {
+          advancePoolOverride: _ignoreNewPool,
+          advancePoolPaymentsOverride: _ignoreNewPayPool,
+          ...cleanNewBooking
+        } = reconciledChangedBooking;
+        await saveBooking(cleanNewBooking);
+        if (updatedSiblings.length > 0) {
+          await Promise.all(
+            updatedSiblings.map((sib) => updateBooking(sib.id, extractSiblingAdvancePatch(sib)))
+          );
+        }
       }
     } catch (e) {
       console.error('Save/Update failed:', e);
@@ -267,6 +318,7 @@ export function App() {
       {/* Inspection Modal */}
       <BookingDetailModal
         booking={inspectBooking}
+        bookings={bookings}
         onClose={() => setInspectBooking(null)}
         onDeleteBooking={handleDeleteBooking}
       />
