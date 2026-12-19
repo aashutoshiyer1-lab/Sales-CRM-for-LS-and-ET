@@ -3,8 +3,10 @@ import { VENUES } from '../config/venueData';
 import {
   getBookingAdvancePaymentsMap,
   formatAdvanceMethodSummary,
-  getCustomerDateTotals
+  getCustomerDateTotals,
+  isSameCustomerOnDate
 } from '../utils/advanceCarryForward';
+import { generateWhatsAppBookingConfirmation } from '../utils/whatsappBookingMessage';
 import { 
   X, 
   User, 
@@ -22,7 +24,10 @@ import {
   CreditCard,
   CheckCircle2,
   Clock3,
-  ZoomIn
+  ZoomIn,
+  Copy,
+  Check,
+  Globe
 } from 'lucide-react';
 
 export const BookingDetailModal = ({ 
@@ -32,19 +37,28 @@ export const BookingDetailModal = ({
   onDeleteBooking 
 }) => {
   const [showProofLightbox, setShowProofLightbox] = useState(false);
+  const [showWhatsAppModal, setShowWhatsAppModal] = useState(false);
+  const [includePremium, setIncludePremium] = useState(false);
+  const [copiedWaMsg, setCopiedWaMsg] = useState(false);
 
   useEffect(() => {
     setShowProofLightbox(false);
+    setShowWhatsAppModal(false);
+    setIncludePremium(false);
+    setCopiedWaMsg(false);
   }, [booking?.id]);
 
   useEffect(() => {
-    if (!showProofLightbox) return undefined;
+    if (!showProofLightbox && !showWhatsAppModal) return undefined;
     const onKeyDown = (e) => {
-      if (e.key === 'Escape') setShowProofLightbox(false);
+      if (e.key === 'Escape') {
+        setShowProofLightbox(false);
+        setShowWhatsAppModal(false);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showProofLightbox]);
+  }, [showProofLightbox, showWhatsAppModal]);
 
   if (!booking) return null;
 
@@ -75,30 +89,42 @@ export const BookingDetailModal = ({
     }
   };
 
-  const handleSendWhatsApp = () => {
+  const relatedBookings = Array.isArray(bookings) && bookings.length > 0
+    ? bookings.filter((b) => isSameCustomerOnDate(b, booking))
+    : [booking];
+  const hasLaserInGroup = relatedBookings.some((b) => b.venue === VENUES.LASER_SHOOTER);
+  const isBirthdayGroup = relatedBookings.some((b) => b.offerId === 'birthday_package');
+  const generatedWaMessage = generateWhatsAppBookingConfirmation(booking, bookings, {
+    includePremium,
+  });
+
+  const handleOpenWhatsAppModal = () => {
+    if (!booking.phone) {
+      alert('No phone number recorded for this customer.');
+      return;
+    }
+    setShowWhatsAppModal(true);
+  };
+
+  const handleLaunchWhatsApp = (mode) => {
     if (!booking.phone) {
       alert('No phone number recorded for this customer.');
       return;
     }
     const cleanPhone = booking.phone.replace(/\D/g, '');
     const phoneWithCountry = cleanPhone.startsWith('91') && cleanPhone.length > 10 ? cleanPhone : `91${cleanPhone.slice(-10)}`;
-    
-    let msg = '';
-    if (isAdvance) {
-      const headerLine = booking.status === 'Pending'
-        ? `⏳ *Advance Booking Reserved (Balance Pending) - ${booking.venue}*`
-        : `✅ *Advance Booking Confirmed - ${booking.venue}*`;
-      msg = `${headerLine}\n\nHi *${booking.customerName}*,\nYour booking details:\n\n🎮 *Game:* ${booking.gameName}\n📅 *Game Date:* ${booking.date}\n⏰ *Time Slot:* ${booking.timeSlot}\n👥 *Players:* ${booking.paxCount} Players\n💰 *Total Bill:* ₹${totalAmount.toLocaleString()}\n💳 *Advance Paid:* ₹${advanceAmount.toLocaleString()} (${booking.advanceDate || ''} via ${advanceMethodSummary})\n${remainingBalanceDue > 0 ? `⏳ *Balance Due on Game Day:* ₹${remainingBalanceDue.toLocaleString()}\n` : '✅ *Full Balance Settled*\n'}\n📍 *Address:* Begumpet, Hyderabad\n⚠️ Please arrive 10-15 minutes before your slot time.`;
-    } else if (booking.offerId === 'birthday_package') {
-      msg = `🎉 *Birthday Package Booking Confirmed! - ${booking.venue}*\n\nHi *${booking.customerName}*,\nYour birthday game booking is confirmed! Details:\n\n🎮 *Game:* ${booking.gameName}\n📅 *Date:* ${booking.date}\n⏰ *Time Slot:* ${booking.timeSlot}\n👥 *Players:* ${booking.paxCount} Players\n💰 *Total Paid:* ₹${Number(booking.totalAmount).toLocaleString()}\n\n📍 *Address:* Begumpet, Hyderabad\n⚠️ Please arrive 10-15 minutes prior to your slot time. Looking forward to celebrating with you! 🎂`;
-    } else if (booking.offerId === 'corporate_package') {
-      msg = `💼 *Corporate Event Booking Confirmed - ${booking.venue}*\n\nDear *${booking.customerName}*,\nYour corporate team booking has been confirmed! Details:\n\n🎮 *Game:* ${booking.gameName}\n📅 *Date:* ${booking.date}\n⏰ *Time Slot:* ${booking.timeSlot}\n👥 *Team Size:* ${booking.paxCount} Players\n💰 *Total:* ₹${Number(booking.totalAmount).toLocaleString()}\n\n📍 *Address:* Begumpet, Hyderabad\n⚠️ Please arrive 10-15 minutes prior to your slot time.`;
-    } else {
-      msg = `✅ *Booking Confirmation - ${booking.venue}*\n\nHi *${booking.customerName}*,\nYour booking is confirmed! Details:\n\n🎮 *Game:* ${booking.gameName}\n📅 *Date:* ${booking.date}\n⏰ *Time Slot:* ${booking.timeSlot}\n👥 *Players:* ${booking.paxCount} Players\n💰 *Total Amount:* ₹${Number(booking.totalAmount).toLocaleString()}\n\n📍 *Address:* Begumpet, Hyderabad\n⚠️ Please arrive 10-15 minutes before your slot time. See you soon!`;
-    }
-
-    const url = `https://wa.me/${phoneWithCountry}?text=${encodeURIComponent(msg)}`;
+    const url = mode === 'web'
+      ? `https://web.whatsapp.com/send?phone=${phoneWithCountry}&text=${encodeURIComponent(generatedWaMessage)}`
+      : `https://wa.me/${phoneWithCountry}?text=${encodeURIComponent(generatedWaMessage)}`;
     window.open(url, '_blank');
+  };
+
+  const handleCopyWaMessage = () => {
+    try {
+      navigator.clipboard?.writeText(generatedWaMessage)?.catch(() => {});
+    } catch (_) {}
+    setCopiedWaMsg(true);
+    setTimeout(() => setCopiedWaMsg(false), 2000);
   };
 
   return (
@@ -398,9 +424,9 @@ export const BookingDetailModal = ({
             </button>
 
             <button
-              onClick={handleSendWhatsApp}
+              onClick={handleOpenWhatsAppModal}
               className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-black text-white bg-emerald-600 hover:bg-emerald-700 shadow-sm shadow-emerald-500/20 transition-all active:scale-95"
-              title="Send WhatsApp confirmation directly to customer"
+              title="Preview and send WhatsApp booking confirmation"
             >
               <MessageCircle className="w-3.5 h-3.5" />
               <span>WhatsApp</span>
@@ -416,6 +442,80 @@ export const BookingDetailModal = ({
         </div>
 
       </div>
+
+      {/* WhatsApp Booking Confirmation Generator Modal */}
+      {showWhatsAppModal && (
+        <div
+          className="fixed inset-0 z-[60] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowWhatsAppModal(false);
+          }}
+        >
+          <div className="bg-slate-900 border border-emerald-500/50 rounded-2xl max-w-lg w-full p-4 sm:p-5 space-y-3 shadow-2xl max-h-[92vh] flex flex-col">
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-700">
+              <div>
+                <h3 className="text-sm sm:text-base font-extrabold text-emerald-400 flex items-center gap-2">
+                  <MessageCircle className="w-4 h-4" />
+                  Booking Confirmation Preview
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Auto-populated for {booking.customerName} ({relatedBookings.length} {relatedBookings.length === 1 ? 'game' : 'games'} on {booking.date})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowWhatsAppModal(false)}
+                className="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {hasLaserInGroup && !isBirthdayGroup && (
+              <label className="flex items-center gap-2 text-xs font-bold text-slate-200 bg-slate-800/80 border border-slate-700 px-3 py-2 rounded-xl cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includePremium}
+                  onChange={(e) => setIncludePremium(e.target.checked)}
+                  className="w-4 h-4 rounded accent-emerald-500"
+                />
+                <span>Include Premium Benefits (Bonus 20% Laser minutes + DSLR photoshoot)</span>
+              </label>
+            )}
+
+            <pre className="flex-1 overflow-y-auto whitespace-pre-wrap font-sans text-xs leading-relaxed text-slate-100 bg-slate-950 border border-emerald-500/30 rounded-xl p-3.5 max-h-[55vh]">
+              {generatedWaMessage}
+            </pre>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                onClick={handleCopyWaMessage}
+                className="flex-1 min-w-[120px] flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-extrabold bg-emerald-400 hover:bg-emerald-300 text-slate-950 transition-all"
+              >
+                {copiedWaMsg ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedWaMsg ? 'Copied!' : 'Copy'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleLaunchWhatsApp('app')}
+                className="flex-1 min-w-[130px] flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-500 text-white transition-all"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                <span>WhatsApp App</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleLaunchWhatsApp('web')}
+                className="flex-1 min-w-[130px] flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-extrabold bg-teal-700 hover:bg-teal-600 text-white transition-all"
+              >
+                <Globe className="w-3.5 h-3.5" />
+                <span>WhatsApp Web</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Advance Payment Proof Lightbox */}
       {showProofLightbox && booking.advanceProofImage && (

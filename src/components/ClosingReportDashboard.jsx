@@ -1326,54 +1326,69 @@ export const ClosingReportDashboard = ({
       const sections = [`*ADVANCE BOOKING NOTE (${totalEntries} ${entryWord})*`];
 
       if (receivedGroups.length > 0) {
-        const hasFuture = receivedGroups.some((g) => g.isFuture);
-        const hasPending = receivedGroups.some((g) => g.isSameDayPending);
-        const recvWord = receivedGroups.length === 1 ? 'Entry' : 'Entries';
-        const headerLabel = (hasFuture && hasPending)
-          ? `Advances Received Today (Future & Pending Bookings — ${receivedGroups.length} ${recvWord}):`
-          : hasFuture
-            ? `Advances Received Today (Future Bookings — ${receivedGroups.length} ${recvWord}):`
-            : `Pending Advances Received Today (Not in Overall Sale — ${receivedGroups.length} ${recvWord}):`;
-        const lines = [headerLabel];
-        const excessTotals = { Cash: 0, Card: 0, 'UPI-New Pay': 0 };
+        const lines = [];
+        const cardUpiExcess = { Card: 0, 'UPI-New Pay': 0 };
         receivedGroups.forEach((g, idx) => {
+          const gamesList = g.games.join(', ');
+          const phonePart = g.phone ? ` (${g.phone})` : '';
+          const cashAmt = g.methodTotals.Cash || 0;
+          const cardAmt = g.methodTotals.Card || 0;
+          const upiAmt = g.methodTotals['UPI-New Pay'] || 0;
+          const methodPhrase = (cardAmt === 0 && upiAmt === 0 && cashAmt > 0)
+            ? `Paid ₹${cashAmt.toLocaleString()}/- Cash advance on ${g.advanceDateFormatted}, kept in the ${g.gameDateFormatted} envelope in the cash counter.`
+            : cashAmt > 0
+              ? `Paid ₹${g.advancePaid.toLocaleString()}/- advance on ${g.advanceDateFormatted} via ${g.methodSummary}. Cash ₹${cashAmt.toLocaleString()}/- is kept in the ${g.gameDateFormatted} envelope in the cash counter.`
+              : `Paid ₹${g.advancePaid.toLocaleString()}/- advance on ${g.advanceDateFormatted} via ${g.methodSummary}.`;
           lines.push(
-            `${idx + 1}. *${g.customerName}*${g.phone ? ` (${g.phone})` : ''}: *${g.games.join(', ')}* | Game Date: *${g.gameDateFormatted}* | Advance Paid Today (${g.advanceDateFormatted}): *₹${g.advancePaid.toLocaleString()}/-* via ${g.methodSummary}`
+            `${idx + 1}. *${g.customerName}*${phonePart}, *${gamesList}* (${g.gameDateFormatted}). ${methodPhrase}`
           );
-          excessTotals.Cash += g.methodTotals.Cash || 0;
-          excessTotals.Card += g.methodTotals.Card || 0;
-          excessTotals['UPI-New Pay'] += g.methodTotals['UPI-New Pay'] || 0;
+          cardUpiExcess.Card += cardAmt;
+          cardUpiExcess['UPI-New Pay'] += upiAmt;
         });
-        const excessParts = [];
-        if (excessTotals.Cash > 0) excessParts.push(`Cash ₹${excessTotals.Cash.toLocaleString()}/-`);
-        if (excessTotals.Card > 0) excessParts.push(`Card ₹${excessTotals.Card.toLocaleString()}/-`);
-        if (excessTotals['UPI-New Pay'] > 0) excessParts.push(`UPI ₹${excessTotals['UPI-New Pay'].toLocaleString()}/-`);
-        lines.push(`Today's Closing Excess (Not in Overall Sale): ${excessParts.join(', ')}`);
+        const cardUpiParts = [];
+        if (cardUpiExcess.Card > 0) cardUpiParts.push(`Card ₹${cardUpiExcess.Card.toLocaleString()}/-`);
+        if (cardUpiExcess['UPI-New Pay'] > 0) cardUpiParts.push(`UPI ₹${cardUpiExcess['UPI-New Pay'].toLocaleString()}/-`);
+        if (cardUpiParts.length > 0) {
+          lines.push(`${cardUpiParts.join(' and ')} collected today as advance. Overall sale unchanged.`);
+        }
         sections.push(lines.join('\n'));
       }
 
       if (adjustedGroups.length > 0) {
-        const advDatesList = Array.from(new Set(adjustedGroups.map((g) => g.advanceDateFormatted).filter(Boolean)));
-        const advDatesLabel = advDatesList.length > 0 ? advDatesList.join(', ') : 'advance date';
-        const adjWord = adjustedGroups.length === 1 ? 'Entry' : 'Entries';
-        const lines = [`Advances Adjusted Today (Paid on ${advDatesLabel} — ${adjustedGroups.length} ${adjWord}):`];
-        const shortTotals = { Cash: 0, Card: 0, 'UPI-New Pay': 0 };
-        let shortSum = 0;
+        const lines = [];
+        const cardUpiShort = { Card: 0, 'UPI-New Pay': 0 };
+        const cardUpiDates = new Set();
         adjustedGroups.forEach((g, idx) => {
+          const gamesList = g.games.join(', ');
+          const phonePart = g.phone ? ` (${g.phone})` : '';
+          const cashAmt = g.methodTotals.Cash || 0;
+          const cardAmt = g.methodTotals.Card || 0;
+          const upiAmt = g.methodTotals['UPI-New Pay'] || 0;
+          const balPart = g.gameDayCollected > 0 ? ` Balance paid today ₹${g.gameDayCollected.toLocaleString()}/-.` : '';
+          let advPhrase = '';
+          if (cardAmt === 0 && upiAmt === 0 && cashAmt > 0) {
+            advPhrase = `On ${g.advanceDateFormatted} the advance payment of ₹${cashAmt.toLocaleString()}/- was kept in the ${g.gameDateFormatted} envelope in the cash counter, which is adjusted today.`;
+          } else if (cashAmt > 0) {
+            advPhrase = `On ${g.advanceDateFormatted} the advance payment of ₹${g.advancePaid.toLocaleString()}/- via ${g.methodSummary} was collected (Cash ₹${cashAmt.toLocaleString()}/- kept in the ${g.gameDateFormatted} envelope in the cash counter), which is adjusted today.`;
+          } else {
+            advPhrase = `Advance of ₹${g.advancePaid.toLocaleString()}/- from ${g.advanceDateFormatted} via ${g.methodSummary} adjusted.`;
+          }
           lines.push(
-            `${idx + 1}. *${g.customerName}*${g.phone ? ` (${g.phone})` : ''}: *${g.games.join(', ')}* (${g.gameDateFormatted}) | Advance Paid on ${g.advanceDateFormatted}: *₹${g.advancePaid.toLocaleString()}/-* via ${g.methodSummary}${g.gameDayCollected > 0 ? ` | Balance Collected Today: ₹${g.gameDayCollected.toLocaleString()}/-` : ''}`
+            `${idx + 1}. *${g.customerName}*${phonePart}, *${gamesList}* (${g.gameDateFormatted}). ${advPhrase}${balPart}`
           );
-          shortTotals.Cash += g.methodTotals.Cash || 0;
-          shortTotals.Card += g.methodTotals.Card || 0;
-          shortTotals['UPI-New Pay'] += g.methodTotals['UPI-New Pay'] || 0;
-          shortSum += g.advancePaid;
+          cardUpiShort.Card += cardAmt;
+          cardUpiShort['UPI-New Pay'] += upiAmt;
+          if ((cardAmt > 0 || upiAmt > 0) && g.advanceDateFormatted) {
+            cardUpiDates.add(g.advanceDateFormatted);
+          }
         });
-        const shortParts = [];
-        if (shortTotals.Cash > 0) shortParts.push(`Cash ₹${shortTotals.Cash.toLocaleString()}/-`);
-        if (shortTotals.Card > 0) shortParts.push(`Card ₹${shortTotals.Card.toLocaleString()}/-`);
-        if (shortTotals['UPI-New Pay'] > 0) shortParts.push(`UPI ₹${shortTotals['UPI-New Pay'].toLocaleString()}/-`);
-        const shortMethodLabel = shortParts.length > 0 ? shortParts.join(' + ') : `₹${shortSum.toLocaleString()}/-`;
-        lines.push(`Today's Short in ${shortMethodLabel} (Collected in Advance on ${advDatesLabel} — Payment Method Adjustment Only, Not Adjusted from Overall Sale)`);
+        const cardUpiParts = [];
+        if (cardUpiShort.Card > 0) cardUpiParts.push(`Card ₹${cardUpiShort.Card.toLocaleString()}/-`);
+        if (cardUpiShort['UPI-New Pay'] > 0) cardUpiParts.push(`UPI ₹${cardUpiShort['UPI-New Pay'].toLocaleString()}/-`);
+        if (cardUpiParts.length > 0) {
+          const datesStr = Array.from(cardUpiDates).join(', ') || 'advance date';
+          lines.push(`${cardUpiParts.join(' and ')} collected on ${datesStr} and adjusted in today's payment method total. Overall sale unchanged.`);
+        }
         sections.push(lines.join('\n'));
       }
 
@@ -2054,16 +2069,33 @@ ${worldWarBunkerNotesText}${escapeAdvanceNoteBlock}
           {Object.entries(paymentBreakdown).map(([method, amount]) => {
             const methodExcess = (advancesReceivedToday.length > 0 || sameDayPendingAdvances.length > 0) ? (advanceExcessByMethod[method] || 0) : 0;
             const methodShort = advancesAdjustedToday.length > 0 ? (advanceShortByMethod[method] || 0) : 0;
+            const fullMethodTotal = amount + methodShort;
             return (
               <div key={method} className="bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-1.5">
                 <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block truncate">
                   {method}
                 </span>
                 <span className="text-base font-extrabold text-slate-900 font-mono block">
-                  ₹{amount.toLocaleString()}
+                  ₹{fullMethodTotal.toLocaleString()}
                 </span>
+                {methodShort > 0 && (() => {
+                  const shortDates = (advanceShortByMethod.datesByMethod?.[method] || []).join(', ') || 'advance date';
+                  const shortCnt = advanceShortByMethod.countsByMethod?.[method] || 0;
+                  return (
+                    <span className="text-[10px] font-extrabold text-emerald-900 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-lg block leading-tight">
+                      (incl. ₹{methodShort.toLocaleString()} advance paid on {shortDates}{shortCnt > 1 ? ` • ${shortCnt} entries` : ''})
+                    </span>
+                  );
+                })()}
                 {methodExcess > 0 && (() => {
                   const excCnt = advanceExcessByMethod.countsByMethod?.[method] || 0;
+                  if (method === 'Cash') {
+                    return (
+                      <span className="text-[10px] font-extrabold text-slate-700 bg-slate-200/80 border border-slate-300 px-2 py-0.5 rounded-lg block leading-tight">
+                        Cash Advance in Envelope: ₹{methodExcess.toLocaleString()}{excCnt > 0 ? ` (${excCnt} ${excCnt === 1 ? 'entry' : 'entries'})` : ''}
+                      </span>
+                    );
+                  }
                   const excLabel = advancesReceivedToday.length > 0 && sameDayPendingAdvances.length > 0
                     ? 'Advance Excess Today'
                     : advancesReceivedToday.length > 0
@@ -2075,34 +2107,42 @@ ${worldWarBunkerNotesText}${escapeAdvanceNoteBlock}
                     </span>
                   );
                 })()}
-                {methodShort > 0 && (() => {
-                  const shortCnt = advanceShortByMethod.countsByMethod?.[method] || 0;
-                  const shortDates = (advanceShortByMethod.datesByMethod?.[method] || []).join(', ') || 'advance date';
-                  return (
-                    <span className="text-[10px] font-extrabold text-amber-900 bg-amber-100/90 border border-amber-200 px-2 py-0.5 rounded-lg block leading-tight">
-                      Advance Short Adjusted: -₹{methodShort.toLocaleString()} ({shortCnt > 0 ? `${shortCnt} ${shortCnt === 1 ? 'entry' : 'entries'} • ` : ''}paid on {shortDates})
-                    </span>
-                  );
-                })()}
               </div>
             );
           })}
         </div>
 
-        {(advancesReceivedToday.length > 0 || sameDayPendingAdvances.length > 0 || advancesAdjustedToday.length > 0) && (
-          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 text-xs">
-            {(advancesReceivedToday.length > 0 || sameDayPendingAdvances.length > 0) && (
-              <span className="px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 font-bold">
-                {advancesReceivedToday.length > 0 ? 'Advance Excess Today' : 'Pending Advance Collected Today'}: +₹{advanceExcessByMethod.total.toLocaleString()} (not included in today&apos;s Game Sales)
-              </span>
-            )}
-            {advancesAdjustedToday.length > 0 && (
-              <span className="px-3 py-1.5 rounded-xl bg-cyan-50 border border-cyan-200 text-cyan-950 font-bold">
-                Collected Today (₹{Object.values(paymentBreakdown).reduce((a, b) => a + b, 0).toLocaleString()}) + Prior Advance Adjusted (₹{totalAdvanceShortToday.toLocaleString()}) = ₹{(Object.values(paymentBreakdown).reduce((a, b) => a + b, 0) + totalAdvanceShortToday).toLocaleString()} (Game Sales Total: ₹{overallSale.toLocaleString()})
-              </span>
-            )}
-          </div>
-        )}
+        {(advancesReceivedToday.length > 0 || sameDayPendingAdvances.length > 0 || advancesAdjustedToday.length > 0) && (() => {
+          const cardUpiExcessToday = (advanceExcessByMethod.Card || 0) + (advanceExcessByMethod['UPI-New Pay'] || 0);
+          const cashEnvelopeToday = advanceExcessByMethod.Cash || 0;
+          const cardUpiShortToday = (advanceShortByMethod.Card || 0) + (advanceShortByMethod['UPI-New Pay'] || 0);
+          const cashEnvelopeAdjusted = advanceShortByMethod.Cash || 0;
+          const collectedGamesToday = Object.values(paymentBreakdown).reduce((a, b) => a + b, 0);
+          return (
+            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 text-xs">
+              {cashEnvelopeToday > 0 && (
+                <span className="px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-300 text-slate-800 font-bold">
+                  Cash Advance in Envelope: ₹{cashEnvelopeToday.toLocaleString()} (kept for game day, not counted in today&apos;s cash)
+                </span>
+              )}
+              {cardUpiExcessToday > 0 && (
+                <span className="px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 font-bold">
+                  Card/UPI Advance Excess Today: +₹{cardUpiExcessToday.toLocaleString()} (not included in today&apos;s Game Sales)
+                </span>
+              )}
+              {cashEnvelopeAdjusted > 0 && (
+                <span className="px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 font-bold">
+                  Cash Advance Adjusted from Envelope: ₹{cashEnvelopeAdjusted.toLocaleString()} (paid on {(advanceShortByMethod.datesByMethod?.Cash || []).join(', ') || 'advance date'})
+                </span>
+              )}
+              {cardUpiShortToday > 0 && (
+                <span className="px-3 py-1.5 rounded-xl bg-cyan-50 border border-cyan-200 text-cyan-950 font-bold">
+                  Collected Today (₹{collectedGamesToday.toLocaleString()}) + Prior Card/UPI Advance Adjusted (₹{cardUpiShortToday.toLocaleString()}) = ₹{(collectedGamesToday + cardUpiShortToday).toLocaleString()} (Overall Sale unchanged: ₹{overallSale.toLocaleString()})
+                </span>
+              )}
+            </div>
+          );
+        })()}
       </div>
 
       {/* Dedicated Advance Bookings & Payment Proofs Panel (for Night Closing Staff) */}
@@ -2167,9 +2207,15 @@ ${worldWarBunkerNotesText}${escapeAdvanceNoteBlock}
                       }
                     : kind === 'SHORT_ADJUSTED'
                       ? {
-                          label: `SHORT ADJUSTED (Paid on ${formatDateDDMMYYYY(normalizeDate(b.advanceDate))})`,
-                          cls: 'bg-cyan-100 text-cyan-950 border-cyan-300',
-                          cardCls: 'bg-cyan-50/40 border-cyan-200'
+                          label: isCardOrUpi
+                            ? `SHORT ADJUSTED (Paid on ${formatDateDDMMYYYY(normalizeDate(b.advanceDate))})`
+                            : `ADJUSTED FROM ENVELOPE (Paid on ${formatDateDDMMYYYY(normalizeDate(b.advanceDate))})`,
+                          cls: isCardOrUpi
+                            ? 'bg-cyan-100 text-cyan-950 border-cyan-300'
+                            : 'bg-emerald-100 text-emerald-950 border-emerald-300',
+                          cardCls: isCardOrUpi
+                            ? 'bg-cyan-50/40 border-cyan-200'
+                            : 'bg-emerald-50/40 border-emerald-200'
                         }
                       : {
                           label: 'SAME-DAY ADVANCE',
@@ -3528,12 +3574,12 @@ ${worldWarBunkerNotesText}${escapeAdvanceNoteBlock}
                   </div>
 
                   {(advanceExcessByMethod.Cash > 0 || advanceShortByMethod.Cash > 0) && (
-                    <div className="p-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 text-[11px] font-bold text-emerald-950 space-y-0.5">
+                    <div className="p-2.5 rounded-xl border border-slate-200 bg-slate-50 text-[11px] font-bold text-slate-800 space-y-0.5">
                       {advanceExcessByMethod.Cash > 0 && (
-                        <div>+₹{advanceExcessByMethod.Cash.toLocaleString()} Cash Advance Excess Today ({advanceExcessByMethod.countsByMethod?.Cash || 1} {(advanceExcessByMethod.countsByMethod?.Cash || 1) === 1 ? 'entry' : 'entries'} • for future booking)</div>
+                        <div>Cash advance of ₹{advanceExcessByMethod.Cash.toLocaleString()} kept in game-day envelope ({advanceExcessByMethod.countsByMethod?.Cash || 1} {(advanceExcessByMethod.countsByMethod?.Cash || 1) === 1 ? 'entry' : 'entries'}).</div>
                       )}
                       {advanceShortByMethod.Cash > 0 && (
-                        <div className="text-amber-900">Cash Advance Short Adjusted: -₹{advanceShortByMethod.Cash.toLocaleString()} ({advanceShortByMethod.countsByMethod?.Cash || 1} {(advanceShortByMethod.countsByMethod?.Cash || 1) === 1 ? 'entry' : 'entries'} • paid on {(advanceShortByMethod.datesByMethod?.Cash || []).join(', ') || 'advance date'})</div>
+                        <div className="text-emerald-900">Cash advance of ₹{advanceShortByMethod.Cash.toLocaleString()} adjusted from envelope ({advanceShortByMethod.countsByMethod?.Cash || 1} {(advanceShortByMethod.countsByMethod?.Cash || 1) === 1 ? 'entry' : 'entries'}, paid on {(advanceShortByMethod.datesByMethod?.Cash || []).join(', ') || 'advance date'}).</div>
                       )}
                     </div>
                   )}
