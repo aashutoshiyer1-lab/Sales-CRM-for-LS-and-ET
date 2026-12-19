@@ -39,6 +39,22 @@ const parseTimeSlotToMinutes = (slot) => {
   return hh * 60 + mm;
 };
 
+const formatTimeSlot12Hour = (slot) => {
+  if (!slot) return '';
+  return String(slot).replace(/\b(\d{1,2}):(\d{2})(?:\s*(AM|PM))?\b/gi, (_, hStr, mStr, apRaw) => {
+    let hh = parseInt(hStr, 10);
+    if (!Number.isFinite(hh)) return `${hStr}:${mStr}`;
+    let ap = apRaw ? apRaw.toUpperCase() : '';
+    if (!ap) {
+      ap = hh >= 12 ? 'PM' : 'AM';
+      hh = hh % 12 || 12;
+    } else {
+      hh = hh % 12 || 12;
+    }
+    return `${hh}:${mStr} ${ap}`;
+  });
+};
+
 const getEscapeDurationMinutes = (gameName = '') => {
   const g = gameName.toLowerCase();
   if (g.includes('spy') || g.includes('elevator') || g.includes('bunker') || g.includes('world war')) return 30;
@@ -204,7 +220,7 @@ export function generateWhatsAppBookingConfirmation(primaryBooking, allBookings 
       return (
         `${orderLabel}🎯 *YOUR LASERSHOOTER BATTLEFIELD AWAITS:*\n` +
         `⚡ Action Duration: ${baseDur + extra} minutes\n` +
-        `🕐 Battle Time: ${b.timeSlot}\n` +
+        `🕐 Battle Time: ${formatTimeSlot12Hour(b.timeSlot)}\n` +
         `👥 Squad Size: ${paxLabel}\n` +
         `🏆 Get ready for ultimate laser combat!\n\n`
       );
@@ -214,7 +230,7 @@ export function generateWhatsAppBookingConfirmation(primaryBooking, allBookings 
     return (
       `${orderLabel}🚪 *YOUR ESCAPETIME MYSTERY CHAMBER:*\n` +
       `🔍 Selected Mission: "${b.gameName}"\n` +
-      `🕐 Mission Briefing: ${b.timeSlot}\n` +
+      `🕐 Mission Briefing: ${formatTimeSlot12Hour(b.timeSlot)}\n` +
       `🧠 Elite Team: ${paxLabel}\n` +
       `⚡ ${dur} minutes to escape!\n\n`
     );
@@ -245,14 +261,14 @@ export function generateWhatsAppBookingConfirmation(primaryBooking, allBookings 
         msg +=
           `🔫 *LaserShooter Combat Experience*\n` +
           `⚡ Combat Duration: ${dur} minutes\n` +
-          `🕐 Battle Time: ${b.timeSlot}\n` +
+          `🕐 Battle Time: ${formatTimeSlot12Hour(b.timeSlot)}\n` +
           `👥 Team: ${b.paxCount} ${safeNum(b.paxCount) === 1 ? 'warrior' : 'warriors'}\n\n`;
       } else {
         msg +=
           `🧩 *EscapeTime Mystery Challenge*\n` +
           `🚪 Mission Theme: ${b.gameName}\n` +
           `🔗 Choose your mission: ${ESCAPE_MISSIONS_LINK}\n` +
-          `🕐 Briefing Time: ${b.timeSlot}\n` +
+          `🕐 Briefing Time: ${formatTimeSlot12Hour(b.timeSlot)}\n` +
           `👥 Team: ${b.paxCount} ${safeNum(b.paxCount) === 1 ? 'player' : 'players'}\n\n`;
       }
       if (idx > 0) msg += '';
