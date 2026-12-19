@@ -169,6 +169,8 @@ const groupAdvanceBookings = (list) => {
         games: [],
         advancePaid: 0,
         gameDayCollected: 0,
+        hasLaser: false,
+        hasEscape: false,
         methodTotals: { Cash: 0, Card: 0, 'UPI-New Pay': 0 },
         cardUtrs: new Set(),
         upiUtrs: new Set(),
@@ -177,6 +179,11 @@ const groupAdvanceBookings = (list) => {
     }
 
     const g = groupsMap.get(key);
+    if (b.venue === VENUES.LASER_SHOOTER) {
+      g.hasLaser = true;
+    } else {
+      g.hasEscape = true;
+    }
     const baseGame = (b.gameName || b.gameId || 'Game').trim();
     const gameLabel = b.venue === VENUES.LASER_SHOOTER && !baseGame.toLowerCase().includes('laser')
       ? `${baseGame} (Laser Shooter)`
@@ -1274,14 +1281,112 @@ export const ClosingReportDashboard = ({
     return item.text || '';
   };
 
+  // Split advance groups: Laser-Shooter-only go under Laser Shooter; Escape-Time-only or LS+ET go under Escape Time (end) in ONE place.
+  const advanceNoteBlocks = useMemo(() => {
+    const formatSectionBlock = (receivedGroups, adjustedGroups, hasBothFutureAndPending) => {
+      if (receivedGroups.length === 0 && adjustedGroups.length === 0) return '';
+      const sections = ['*ADVANCE BOOKING NOTE*'];
+
+      if (receivedGroups.length > 0) {
+        const hasFuture = receivedGroups.some((g) => g.isFuture);
+        const hasPending = receivedGroups.some((g) => g.isSameDayPending);
+        const headerLabel = (hasBothFutureAndPending || (hasFuture && hasPending))
+          ? 'Advances Received Today (Future & Pending Bookings):'
+          : hasFuture
+            ? 'Advances Received Today (Future Bookings):'
+            : 'Pending Advances Received Today (Not in Overall Sale):';
+        const lines = [headerLabel];
+        const excessTotals = { Cash: 0, Card: 0, 'UPI-New Pay': 0 };
+        receivedGroups.forEach((g) => {
+          lines.push(
+            `- *${g.customerName}*${g.phone ? ` (${g.phone})` : ''}: *${g.games.join(', ')}* | Game Date: *${g.gameDateFormatted}* | Advance Paid Today (${g.advanceDateFormatted}): *₹${g.advancePaid.toLocaleString()}/-* via ${g.methodSummary}`
+          );
+          excessTotals.Cash += g.methodTotals.Cash || 0;
+          excessTotals.Card += g.methodTotals.Card || 0;
+          excessTotals['UPI-New Pay'] += g.methodTotals['UPI-New Pay'] || 0;
+        });
+        const excessParts = [];
+        if (excessTotals.Cash > 0) excessParts.push(`Cash ₹${excessTotals.Cash.toLocaleString()}/-`);
+        if (excessTotals.Card > 0) excessParts.push(`Card ₹${excessTotals.Card.toLocaleString()}/-`);
+        if (excessTotals['UPI-New Pay'] > 0) excessParts.push(`UPI ₹${excessTotals['UPI-New Pay'].toLocaleString()}/-`);
+        lines.push(`Today's Closing Excess (Not in Overall Sale): ${excessParts.join(', ')}`);
+        sections.push(lines.join('\n'));
+      }
+
+      if (adjustedGroups.length > 0) {
+        const earlierDatesList = Array.from(new Set(adjustedGroups.map((g) => g.advanceDateFormatted).filter(Boolean)));
+        const earlierDatesLabel = earlierDatesList.length > 0 ? earlierDatesList.join(', ') : 'earlier date';
+        const lines = [`Advances Adjusted Today (Paid on ${earlierDatesLabel}):`];
+        const shortTotals = { Cash: 0, Card: 0, 'UPI-New Pay': 0 };
+        let shortSum = 0;
+        adjustedGroups.forEach((g) => {
+          lines.push(
+            `- *${g.customerName}*${g.phone ? ` (${g.phone})` : ''}: *${g.games.join(', ')}* (${g.gameDateFormatted}) | Advance Paid Earlier (${g.advanceDateFormatted}): *₹${g.advancePaid.toLocaleString()}/-* via ${g.methodSummary}${g.gameDayCollected > 0 ? ` | Balance Collected Today: ₹${g.gameDayCollected.toLocaleString()}/-` : ''}`
+          );
+          shortTotals.Cash += g.methodTotals.Cash || 0;
+          shortTotals.Card += g.methodTotals.Card || 0;
+          shortTotals['UPI-New Pay'] += g.methodTotals['UPI-New Pay'] || 0;
+          shortSum += g.advancePaid;
+        });
+        const shortParts = [];
+        if (shortTotals.Cash > 0) shortParts.push(`Cash ₹${shortTotals.Cash.toLocaleString()}/-`);
+        if (shortTotals.Card > 0) shortParts.push(`Card ₹${shortTotals.Card.toLocaleString()}/-`);
+        if (shortTotals['UPI-New Pay'] > 0) shortParts.push(`UPI ₹${shortTotals['UPI-New Pay'].toLocaleString()}/-`);
+        const shortMethodLabel = shortParts.length > 0 ? shortParts.join(' + ') : `₹${shortSum.toLocaleString()}/-`;
+        lines.push(`Today's Short in ${shortMethodLabel} (Collected in Advance on ${earlierDatesLabel} — Payment Method Adjustment Only, Not Adjusted from Overall Sale)`);
+        sections.push(lines.join('\n'));
+      }
+
+      return sections.join('\n\n');
+    };
+
+    const futureIds = new Set(advancesReceivedToday.map((b) => b.id));
+    const pendingIds = new Set(sameDayPendingAdvances.map((b) => b.id));
+    const receivedEntries = [...advancesReceivedToday, ...sameDayPendingAdvances];
+    const receivedRaw = groupAdvanceBookings(receivedEntries);
+
+    const tagReceived = (groups) => groups.map((g) => {
+      const matching = receivedEntries.filter((b) => {
+        const cleanName = (b.customerName || 'GUEST').trim().toUpperCase();
+        const phoneDigits = (b.phone || '').trim().replace(/\D/g, '').slice(-10);
+        return (
+          cleanName === g.customerName &&
+          phoneDigits === (g.phone || '').trim().replace(/\D/g, '').slice(-10) &&
+          formatDateDDMMYYYY(normalizeDate(b.advanceDate)) === g.advanceDateFormatted &&
+          formatDateDDMMYYYY(normalizeDate(b.date)) === g.gameDateFormatted
+        );
+      });
+      return {
+        ...g,
+        isFuture: matching.some((b) => futureIds.has(b.id)),
+        isSameDayPending: matching.some((b) => pendingIds.has(b.id)),
+      };
+    });
+
+    const taggedReceived = tagReceived(receivedRaw);
+    const adjustedGroups = groupAdvanceBookings(advancesAdjustedToday);
+
+    const laserOnlyReceived = taggedReceived.filter((g) => g.hasLaser && !g.hasEscape);
+    const laserOnlyAdjusted = adjustedGroups.filter((g) => g.hasLaser && !g.hasEscape);
+
+    const escapeAndMixedReceived = taggedReceived.filter((g) => g.hasEscape || !g.hasLaser);
+    const escapeAndMixedAdjusted = adjustedGroups.filter((g) => g.hasEscape || !g.hasLaser);
+
+    return {
+      laser: formatSectionBlock(laserOnlyReceived, laserOnlyAdjusted, false),
+      escape: formatSectionBlock(escapeAndMixedReceived, escapeAndMixedAdjusted, false),
+    };
+  }, [advancesReceivedToday, sameDayPendingAdvances, advancesAdjustedToday]);
+
   // Derived Auto Laser Print Text
   const autoLaserPrintText = useMemo(() => {
     const items = [];
     if (notes.laser && notes.laser.trim()) items.push(notes.laser.trim());
-    (allDiscountNotes.laser || []).forEach((n, idx) => items.push(`${items.length + 1}. ${getText(n)}`));
+    (allDiscountNotes.laser || []).forEach((n) => items.push(`${items.length + 1}. ${getText(n)}`));
+    if (advanceNoteBlocks.laser) items.push(advanceNoteBlocks.laser);
     if (items.length === 0) return 'No Laser Shooter notes.';
     return items.join('\n\n');
-  }, [allDiscountNotes, notes.laser]);
+  }, [allDiscountNotes, notes.laser, advanceNoteBlocks.laser]);
 
   // Derived Auto Escape Print Text
   const autoEscapePrintText = useMemo(() => {
@@ -1302,8 +1407,11 @@ export const ClosingReportDashboard = ({
         blocks.push(`*${r.title}*\n` + items.join('\n\n'));
       }
     });
+    if (advanceNoteBlocks.escape) {
+      blocks.push(advanceNoteBlocks.escape);
+    }
     return blocks.length > 0 ? blocks.join('\n\n') : 'No Escape Room notes.';
-  }, [allDiscountNotes, notes]);
+  }, [allDiscountNotes, notes, advanceNoteBlocks.escape]);
 
   // Construct Dynamic WhatsApp Closing Report Text
   const buildWhatsAppReport = useCallback((excessOverride, staffNameOverride) => {
@@ -1343,48 +1451,8 @@ export const ClosingReportDashboard = ({
     const escapeExcessVal = formatExcessValue(activeExcess.escape !== undefined ? activeExcess.escape : (activeExcess.lab || ''));
     const staffNameUpper = (staffNameOverride || staffName || 'AASHUTOSH').trim().toUpperCase();
 
-    let advanceNoteBlock = '';
-    if (advancesReceivedToday.length > 0 || sameDayPendingAdvances.length > 0 || advancesAdjustedToday.length > 0) {
-      const sections = ['*ADVANCE BOOKING NOTE*'];
-
-      if (advancesReceivedToday.length > 0 || sameDayPendingAdvances.length > 0) {
-        const receivedEntries = [...advancesReceivedToday, ...sameDayPendingAdvances];
-        const groupedReceived = groupAdvanceBookings(receivedEntries);
-        const headerLabel = advancesReceivedToday.length > 0 && sameDayPendingAdvances.length > 0
-          ? 'Advances Received Today (Future & Pending Bookings):'
-          : advancesReceivedToday.length > 0
-            ? 'Advances Received Today (Future Bookings):'
-            : 'Pending Advances Received Today (Not in Overall Sale):';
-        const lines = [headerLabel];
-        groupedReceived.forEach((g) => {
-          lines.push(
-            `- *${g.customerName}*${g.phone ? ` (${g.phone})` : ''}: *${g.games.join(', ')}* | Game Date: *${g.gameDateFormatted}* | Advance Paid Today (${g.advanceDateFormatted}): *₹${g.advancePaid.toLocaleString()}/-* via ${g.methodSummary}`
-          );
-        });
-        const excessParts = [];
-        if (advanceExcessByMethod.Cash > 0) excessParts.push(`Cash ₹${advanceExcessByMethod.Cash.toLocaleString()}`);
-        if (advanceExcessByMethod.Card > 0) excessParts.push(`Card ₹${advanceExcessByMethod.Card.toLocaleString()}`);
-        if (advanceExcessByMethod['UPI-New Pay'] > 0) excessParts.push(`UPI ₹${advanceExcessByMethod['UPI-New Pay'].toLocaleString()}`);
-        lines.push(`Today's Closing Excess (Not in Overall Sale): ${excessParts.join(', ')}`);
-        sections.push(lines.join('\n'));
-      }
-
-      if (advancesAdjustedToday.length > 0) {
-        const groupedAdjusted = groupAdvanceBookings(advancesAdjustedToday);
-        const earlierDatesList = Array.from(new Set(groupedAdjusted.map((g) => g.advanceDateFormatted).filter(Boolean)));
-        const earlierDatesLabel = earlierDatesList.length > 0 ? earlierDatesList.join(', ') : 'earlier date';
-        const lines = [`Advances Adjusted Today (Paid on ${earlierDatesLabel}):`];
-        groupedAdjusted.forEach((g) => {
-          lines.push(
-            `- *${g.customerName}*${g.phone ? ` (${g.phone})` : ''}: *${g.games.join(', ')}* (${g.gameDateFormatted}) | Advance Paid Earlier (${g.advanceDateFormatted}): *₹${g.advancePaid.toLocaleString()}/-* via ${g.methodSummary}${g.gameDayCollected > 0 ? ` | Balance Collected Today: ₹${g.gameDayCollected.toLocaleString()}/-` : ''}`
-          );
-        });
-        lines.push(`Today's Short Adjusted from Overall Sale: ₹${totalAdvanceShortToday.toLocaleString()}/- (Collected in Advance on ${earlierDatesLabel})`);
-        sections.push(lines.join('\n'));
-      }
-
-      advanceNoteBlock = `\n\n${sections.join('\n\n')}`;
-    }
+    const laserAdvanceNoteBlock = advanceNoteBlocks.laser ? `\n\n${advanceNoteBlocks.laser}` : '';
+    const escapeAdvanceNoteBlock = advanceNoteBlocks.escape ? `\n\n${advanceNoteBlocks.escape}` : '';
 
     return `*${formattedDate}*
 
@@ -1398,7 +1466,7 @@ Staff game: *${pad2(effectiveStaffGamesCount)}*
 Complementary game: *${pad2(derivedComplementaryCountLaser)}*
 Total sale:- *₹${laserTotalSale.toLocaleString()}/-*
 Excess:- *${laserExcessVal}*
-${laserNotesText}
+${laserNotesText}${laserAdvanceNoteBlock}
 
 Fog machine - OFF
 
@@ -1445,7 +1513,7 @@ No of sessions:- *${pad2(worldWarBunkerStats.sessions)}*
 Total games :- *${pad2(worldWarBunkerStats.games)}*
 Total sale:- ₹${worldWarBunkerStats.sale.toLocaleString()}/-
 Complementary game: *${pad2(worldWarBunkerStats.complCount)}*
-${worldWarBunkerNotesText}${advanceNoteBlock}
+${worldWarBunkerNotesText}${escapeAdvanceNoteBlock}
 
 
 *Overall sale*:- *₹${overallSale.toLocaleString()}/-*
@@ -1471,11 +1539,7 @@ ${worldWarBunkerNotesText}${advanceNoteBlock}
     worldWarBunkerStats,
     overallSale,
     staffName,
-    advancesReceivedToday,
-    sameDayPendingAdvances,
-    advancesAdjustedToday,
-    advanceExcessByMethod,
-    totalAdvanceShortToday
+    advanceNoteBlocks
   ]);
 
   const generatedWhatsAppReport = useMemo(() => buildWhatsAppReport(), [buildWhatsAppReport]);
